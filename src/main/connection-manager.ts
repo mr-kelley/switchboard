@@ -95,6 +95,40 @@ function broadcast(channel: string, data: unknown): void {
   }
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
+
+/** True when `host` names this machine's loopback interface. */
+export function isLoopbackHost(host: string): boolean {
+  return LOOPBACK_HOSTS.has(host);
+}
+
+/**
+ * Keys we forward from the client's env to a localhost daemon's session spawn
+ * so sessions can launch GUI apps. The client is a graphical process, so these
+ * are already set in its env; the daemon's systemd --user service may not have
+ * them when it started pre-login via linger.
+ */
+const GRAPHICAL_ENV_KEYS = [
+  'DISPLAY',
+  'WAYLAND_DISPLAY',
+  'XAUTHORITY',
+  'DBUS_SESSION_BUS_ADDRESS',
+  'XDG_RUNTIME_DIR',
+  'XDG_SESSION_TYPE',
+  'XDG_CURRENT_DESKTOP',
+] as const;
+
+export function collectGraphicalEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of GRAPHICAL_ENV_KEYS) {
+    const value = process.env[key];
+    if (typeof value === 'string' && value.length > 0) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 /**
  * URL-safe host: wraps bare IPv6 literals in brackets so `${host}:${port}` in
  * a `wss://` URL parses unambiguously. Hostnames and IPv4 pass through
@@ -385,8 +419,13 @@ export class ConnectionManager {
       console.error(`[spawn] daemon ${conn.config.name} status='connected' but ws is ${conn.ws?.readyState}`);
       throw new Error(`Daemon not connected: ${conn.config.name} socket dropped`);
     }
-    console.log(`[spawn] → ${conn.config.name}: name=${JSON.stringify(name)} cwd=${cwd} command=${command ? JSON.stringify(command) : '(default shell)'}`);
-    this.sendToDaemon(conn, { type: 'session:spawn', name, cwd, command });
+    // Forward graphical-session env to localhost daemons so sessions can
+    // launch GUI apps (the daemon inherits systemd --user's lean env, which
+    // lacks DISPLAY / WAYLAND_DISPLAY / XAUTHORITY when it started pre-login
+    // via linger). Remote daemons get nothing — DISPLAY would not reach them.
+    const env = isLoopbackHost(conn.config.host) ? collectGraphicalEnv() : undefined;
+    console.log(`[spawn] → ${conn.config.name}: name=${JSON.stringify(name)} cwd=${cwd} command=${command ? JSON.stringify(command) : '(default shell)'}${env ? ` env=${Object.keys(env).length}` : ''}`);
+    this.sendToDaemon(conn, { type: 'session:spawn', name, cwd, command, env });
   }
 
   /**

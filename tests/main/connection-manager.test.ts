@@ -137,6 +137,47 @@ describe('ConnectionManager attention summary', () => {
   });
 });
 
+describe('graphical env forwarding helpers', () => {
+  it('isLoopbackHost recognises 127.0.0.1, ::1, localhost', async () => {
+    const { isLoopbackHost } = await import('../../src/main/connection-manager');
+    expect(isLoopbackHost('127.0.0.1')).toBe(true);
+    expect(isLoopbackHost('::1')).toBe(true);
+    expect(isLoopbackHost('localhost')).toBe(true);
+    expect(isLoopbackHost('10.0.0.1')).toBe(false);
+    expect(isLoopbackHost('my-ops-box.internal')).toBe(false);
+  });
+
+  it('collectGraphicalEnv returns only the keys actually present in process.env', async () => {
+    const { collectGraphicalEnv } = await import('../../src/main/connection-manager');
+    const saved = {
+      DISPLAY: process.env.DISPLAY,
+      WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+      XAUTHORITY: process.env.XAUTHORITY,
+      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+      XDG_SESSION_TYPE: process.env.XDG_SESSION_TYPE,
+      XDG_CURRENT_DESKTOP: process.env.XDG_CURRENT_DESKTOP,
+    };
+    try {
+      for (const k of Object.keys(saved)) delete process.env[k];
+      process.env.DISPLAY = ':0';
+      process.env.XAUTHORITY = '/home/mike/.Xauthority';
+      // Also exercise the empty-string guard — must NOT be forwarded.
+      process.env.WAYLAND_DISPLAY = '';
+      const env = collectGraphicalEnv();
+      expect(env).toEqual({
+        DISPLAY: ':0',
+        XAUTHORITY: '/home/mike/.Xauthority',
+      });
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+});
+
 describe('ConnectionManager priority resolution', () => {
   it('returns the stored priority and defaults to normal', () => {
     const store: any = {

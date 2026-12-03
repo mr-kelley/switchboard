@@ -8,6 +8,13 @@ interface SessionConfig {
   cwd: string;
   command?: string;
   id?: string;
+  /**
+   * Env vars to merge into the inherited process.env for this PTY.
+   * Keys here override process.env. Used by clients to forward
+   * graphical-session vars so GUI apps launch from daemon-held
+   * localhost sessions.
+   */
+  env?: Record<string, string>;
 }
 
 interface ManagedSession {
@@ -53,12 +60,14 @@ export class PtyManager {
       execArgs = [];
     }
 
+    const baseEnv = process.env as Record<string, string>;
+    const mergedEnv = config.env ? { ...baseEnv, ...config.env } : baseEnv;
     const ptyProcess = pty.spawn(execPath, execArgs, {
       name: 'xterm-256color',
       cols: 80,
       rows: 24,
       cwd: config.cwd,
-      env: process.env as Record<string, string>,
+      env: mergedEnv,
     });
 
     const info: SessionInfo = {
