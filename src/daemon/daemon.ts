@@ -238,7 +238,7 @@ export class Daemon {
   private handleMessage(conn: ClientConnection, msg: ClientMessage): void {
     switch (msg.type) {
       case 'session:spawn':
-        this.handleSpawn(conn, msg.name, msg.cwd, msg.command);
+        this.handleSpawn(conn, msg.name, msg.cwd, msg.command, msg.env);
         break;
       case 'session:input':
         this.handleInput(msg.sessionId, msg.data);
@@ -277,7 +277,13 @@ export class Daemon {
     }
   }
 
-  private handleSpawn(conn: ClientConnection, name: string, cwd: string, command?: string): void {
+  private handleSpawn(
+    conn: ClientConnection,
+    name: string,
+    cwd: string,
+    command?: string,
+    env?: Record<string, string>,
+  ): void {
     // Fail loudly and cleanly when cwd doesn't exist on the target — node-pty's
     // behavior in that case has historically been to emit an unhandled event
     // that takes the daemon down. Validate first so we return a clear error.
@@ -300,9 +306,10 @@ export class Daemon {
       return;
     }
 
-    console.log(`[session:spawn] name=${JSON.stringify(name)} cwd=${cwd} command=${command ? JSON.stringify(command) : '(default shell)'}`);
+    const envKeyCount = env ? Object.keys(env).length : 0;
+    console.log(`[session:spawn] name=${JSON.stringify(name)} cwd=${cwd} command=${command ? JSON.stringify(command) : '(default shell)'}${envKeyCount > 0 ? ` env=${envKeyCount} keys` : ''}`);
     try {
-      const session = this.ptyManager.spawn({ name, cwd, command });
+      const session = this.ptyManager.spawn({ name, cwd, command, env });
       this.spawnTimes.set(session.id, Date.now());
       this.idleDetector.addSession(session.id);
 
