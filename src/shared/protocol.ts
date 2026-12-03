@@ -30,6 +30,16 @@ export interface SessionSpawnMessage extends BaseMessage {
   name: string;
   cwd: string;
   command?: string;
+  /**
+   * Optional env vars to merge into the PTY's environment, overriding
+   * the daemon's inherited process.env on matching keys. Used so clients
+   * can forward graphical-session vars (DISPLAY, WAYLAND_DISPLAY,
+   * XAUTHORITY, DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR,
+   * XDG_SESSION_TYPE) when spawning on a localhost daemon, which lets
+   * sessions launch GUI apps even though the daemon runs under a
+   * systemd --user service that may have started pre-login.
+   */
+  env?: Record<string, string>;
 }
 
 export interface SessionInputMessage extends BaseMessage {

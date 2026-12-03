@@ -134,4 +134,29 @@ describe('PtyManager', () => {
     const [, args] = spawnSpy.mock.calls[0];
     expect(args).toEqual([]);
   });
+
+  it('merges SessionConfig.env over process.env so clients can inject DISPLAY etc.', () => {
+    const originalDisplay = process.env.DISPLAY;
+    try {
+      process.env.DISPLAY = ':ignored';
+      manager.spawn({
+        name: 'gui',
+        cwd: '/tmp',
+        env: { DISPLAY: ':99', XAUTHORITY: '/home/mike/.Xauthority' },
+      });
+      const opts = spawnSpy.mock.calls[0][2];
+      expect(opts.env.DISPLAY).toBe(':99'); // config wins over process.env
+      expect(opts.env.XAUTHORITY).toBe('/home/mike/.Xauthority');
+      expect(opts.env.PATH).toBeDefined(); // inherited base env still present
+    } finally {
+      if (originalDisplay === undefined) delete process.env.DISPLAY;
+      else process.env.DISPLAY = originalDisplay;
+    }
+  });
+
+  it('passes process.env through unchanged when no env override is given', () => {
+    manager.spawn({ name: 'plain', cwd: '/tmp' });
+    const opts = spawnSpy.mock.calls[0][2];
+    expect(opts.env).toBe(process.env);
+  });
 });
