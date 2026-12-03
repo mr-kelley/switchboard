@@ -55,6 +55,8 @@ Features for installing, updating, and monitoring daemons across multiple server
 | TBD | Remote daemon upgrade | Push a newer daemon version to a paired host and restart the service | Client + remote |
 | TBD | Fleet status view | Single pane showing daemon version, health, and session count across all paired hosts | Client |
 | TBD | Connection-details management | Securely store SSH host/user/key references so re-provisioning or re-pairing does not require re-entry | Client |
+| TBD | Remote GUI forwarding | Provision an xpra/waypipe tunnel alongside a daemon-held remote session so GUI apps launched in that session display on the client workstation. Shims existing tooling rather than piping GUI bytes through the WSS transport. | Client + remote |
+| TBD | Preferences UI for multi-user local daemons | GUI flow that drives `scripts/install-daemon-for-user.sh` from Preferences → Daemons → "Install daemon for another user" (target user picker, port suggestion, TLS cert placement). Depends on the cert-init sprint so the flow can also generate the per-user TLS bundle. The CLI helper + display-name support already exist today — this is the ergonomic polish. | Client |
 
 ---
 
