@@ -20,6 +20,7 @@ set -euo pipefail
 
 GROUP_NAMES=()
 GROUP_PATTERNS=()
+GROUP_PRERESOLVED=()
 DURATION=60
 INTERVAL=1
 OUTPUT_DIR="${OUTPUT_DIR:-$PWD}"
@@ -27,11 +28,14 @@ OUTPUT_FILE=""
 
 usage() {
     cat >&2 <<'EOF'
-Usage: sample_mem.sh --group NAME=PATTERN [--group NAME=PATTERN ...] \
+Usage: sample_mem.sh (--group NAME=PATTERN | --pids NAME=PID[,PID,...]) [...] \
                      [--duration SECONDS] [--interval SECONDS] [--output FILE]
 
-Required:
+Required (at least one group — mix --group and --pids freely):
   --group NAME=PATTERN   Repeatable. NAME must be [a-zA-Z0-9_]+; PATTERN is a pgrep -f regex.
+  --pids NAME=PID[,PID]  Repeatable. NAME must be [a-zA-Z0-9_]+; PID list is comma-
+                         separated numeric PIDs. Use when the caller already knows
+                         the PIDs (e.g. resolved by port) and wants to skip pgrep.
 
 Options:
   --duration SECONDS     Total sampling window (default: 60).
@@ -58,6 +62,23 @@ while [ $# -gt 0 ]; do
             [[ "$name" =~ ^[a-zA-Z0-9_]+$ ]] || { echo "error: group name must match [a-zA-Z0-9_]+ (got: $name)" >&2; exit 2; }
             GROUP_NAMES+=("$name")
             GROUP_PATTERNS+=("$pattern")
+            GROUP_PRERESOLVED+=("")
+            shift 2
+            ;;
+        --pids)
+            [ $# -ge 2 ] || usage
+            spec="$2"
+            case "$spec" in
+                *=*) : ;;
+                *) echo "error: --pids must be NAME=PID[,PID...] (got: $spec)" >&2; exit 2 ;;
+            esac
+            name="${spec%%=*}"
+            pidlist="${spec#*=}"
+            [[ "$name" =~ ^[a-zA-Z0-9_]+$ ]] || { echo "error: group name must match [a-zA-Z0-9_]+ (got: $name)" >&2; exit 2; }
+            [[ "$pidlist" =~ ^[0-9]+(,[0-9]+)*$ ]] || { echo "error: --pids list must be comma-separated numeric PIDs (got: $pidlist)" >&2; exit 2; }
+            GROUP_NAMES+=("$name")
+            GROUP_PATTERNS+=("")
+            GROUP_PRERESOLVED+=("${pidlist//,/ }")
             shift 2
             ;;
         --duration)
@@ -74,11 +95,18 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ ${#GROUP_NAMES[@]} -gt 0 ] || { echo "error: at least one --group required" >&2; usage; }
+[ ${#GROUP_NAMES[@]} -gt 0 ] || { echo "error: at least one --group or --pids required" >&2; usage; }
 
+# Snapshot PIDs. --pids groups come with PIDs already resolved by the caller
+# (invariant across daemon restarts when resolved by listening port); --group
+# groups fall back to pgrep at startup.
 declare -a GROUP_PIDS
 for i in "${!GROUP_NAMES[@]}"; do
-    GROUP_PIDS[$i]=$(pgrep -f "${GROUP_PATTERNS[$i]}" 2>/dev/null || true)
+    if [ -n "${GROUP_PRERESOLVED[$i]}" ]; then
+        GROUP_PIDS[$i]="${GROUP_PRERESOLVED[$i]}"
+    else
+        GROUP_PIDS[$i]=$(pgrep -f "${GROUP_PATTERNS[$i]}" 2>/dev/null || true)
+    fi
 done
 
 matched_any=false
