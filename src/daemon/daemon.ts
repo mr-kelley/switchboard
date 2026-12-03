@@ -220,7 +220,7 @@ export class Daemon {
         totalBytes: buf.getTotalBytes(),
       });
 
-      for (const chunk of buf.replayChunks()) {
+      for (const chunk of buf.replayChunks(undefined, { sanitize: true })) {
         this.transport.send(conn.id, {
           type: 'replay:data',
           sessionId: session.id,
@@ -407,7 +407,7 @@ export class Daemon {
       totalBytes,
     });
     if (buf && buf.getLineCount() > 0) {
-      for (const chunk of buf.replayChunks()) {
+      for (const chunk of buf.replayChunks(undefined, { sanitize: true })) {
         this.transport.send(conn.id, {
           type: 'replay:data',
           sessionId,

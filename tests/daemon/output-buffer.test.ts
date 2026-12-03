@@ -2,7 +2,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { OutputBuffer } from '../../src/daemon/output-buffer';
+import {
+  OutputBuffer,
+  sanitizeForReplay,
+  REPLAY_MODE_RESET,
+} from '../../src/daemon/output-buffer';
 
 describe('OutputBuffer', () => {
   let tmpDir: string;
@@ -104,5 +108,73 @@ describe('OutputBuffer', () => {
     fs.writeFileSync(filePath, 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj', 'utf-8');
     const buf = new OutputBuffer(5, filePath);
     expect(buf.getLineCount()).toBe(5);
+  });
+
+  describe('replay sanitization', () => {
+    it('strips OSC color-query replies (the symptom the user sees as literal rgb:...)', () => {
+      const osc = '\x1b]10;rgb:cdcd/d6d6/f4f4\x07' +
+                  '\x1b]11;rgb:1e1e/1e1e/2e2e\x07' +
+                  '\x1b]12;rgb:f5f5/e0e0/dcdc\x07';
+      expect(sanitizeForReplay(`prefix${osc}suffix`)).toBe('prefixsuffix');
+    });
+
+    it('strips OSC replies terminated by ST (ESC backslash) as well as BEL', () => {
+      const osc = '\x1b]10;rgb:cdcd/d6d6/f4f4\x1b\\';
+      expect(sanitizeForReplay(`before${osc}after`)).toBe('beforeafter');
+    });
+
+    it('strips palette-color-query replies (OSC 4)', () => {
+      expect(sanitizeForReplay('\x1b]4;7;rgb:aaaa/bbbb/cccc\x07done')).toBe('done');
+    });
+
+    it('strips SGR mouse events so mouse motion does not leak as prompt input', () => {
+      const chunk = 'prompt\x1b[<35;10;20M\x1b[<35;11;20M$ ls';
+      expect(sanitizeForReplay(chunk)).toBe('prompt$ ls');
+    });
+
+    it('strips legacy X10/X11 mouse events (CSI M + 3 bytes)', () => {
+      const chunk = 'before\x1b[M !"after';
+      expect(sanitizeForReplay(chunk)).toBe('beforeafter');
+    });
+
+    it('strips mouse-tracking mode toggles so the terminal does not stay in a stale mode', () => {
+      const chunk = 'start\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h' +
+                    'content\x1b[?1000l\x1b[?1006lend';
+      expect(sanitizeForReplay(chunk)).toBe('startcontentend');
+    });
+
+    it('strips cursor-position reports and device-attribute replies', () => {
+      const chunk = 'a\x1b[24;80Rb\x1b[?65;1;6cc';
+      expect(sanitizeForReplay(chunk)).toBe('abc');
+    });
+
+    it('preserves color SGR, cursor movement, and plain text', () => {
+      const chunk = '\x1b[31mred\x1b[0m \x1b[2Acursor-up \x1b[H';
+      expect(sanitizeForReplay(chunk)).toBe(chunk);
+    });
+
+    it('replayChunks({sanitize:true}) appends a mode-reset trailer so stale modes are cleared', () => {
+      const buf = new OutputBuffer(100);
+      buf.append('hello');
+      const chunks = Array.from(buf.replayChunks(undefined, { sanitize: true }));
+      expect(chunks[chunks.length - 1]).toBe(REPLAY_MODE_RESET);
+    });
+
+    it('replayChunks() without sanitize emits raw content and no trailer (back-compat)', () => {
+      const buf = new OutputBuffer(100);
+      buf.append('hello\x1b]10;rgb:aa/bb/cc\x07');
+      const chunks = Array.from(buf.replayChunks());
+      const joined = chunks.join('');
+      expect(joined).toContain('rgb:aa/bb/cc');
+      expect(joined).not.toContain(REPLAY_MODE_RESET);
+    });
+
+    it('replayChunks({sanitize:true}) strips garbage from the data chunks themselves', () => {
+      const buf = new OutputBuffer(100);
+      buf.append('visible\x1b]11;rgb:1e/1e/2e\x07more');
+      const chunks = Array.from(buf.replayChunks(undefined, { sanitize: true }));
+      const joined = chunks.slice(0, -1).join(''); // exclude trailer
+      expect(joined).toBe('visiblemore');
+    });
   });
 });
