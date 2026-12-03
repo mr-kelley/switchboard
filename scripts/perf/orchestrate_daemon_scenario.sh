@@ -176,7 +176,7 @@ fi
 
 # --- 3. Run the sampler on the target (foreground, blocks for $DURATION) ---
 echo "-> Starting sampler on $SSH_TARGET ..."
-REMOTE_CMD="cd '$REMOTE_SCRATCH_ABS' && bash scripts/perf/run_daemon_only.sh --scenario '$SCENARIO' --duration $DURATION $WITH_SUDO"
+REMOTE_CMD="cd '$REMOTE_SCRATCH_ABS' && bash scripts/perf/run_daemon_only.sh --scenario '$SCENARIO' --duration $DURATION --port $PORT $WITH_SUDO"
 ssh -o BatchMode=yes "$SSH_TARGET" "$REMOTE_CMD"
 
 # --- 4. Fetch results back ---
