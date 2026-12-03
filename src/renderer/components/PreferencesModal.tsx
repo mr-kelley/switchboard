@@ -235,6 +235,7 @@ function DaemonSection({ uiColors, inputStyle, labelStyle }: {
 }): React.ReactElement {
   const [host, setHost] = useState('');
   const [port, setPort] = useState('3717');
+  const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState('');
   const [statuses, setStatuses] = useState<DaemonStatus[]>([]);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
@@ -265,10 +266,13 @@ function DaemonSection({ uiColors, inputStyle, labelStyle }: {
       setError('Invalid port');
       return;
     }
+    const nameTrimmed = displayName.trim();
+    const label = nameTrimmed || host.trim();
     try {
-      await window.switchboard.daemon.addAndConnect(host.trim(), portNum, host.trim());
+      await window.switchboard.daemon.addAndConnect(host.trim(), portNum, label);
       setHost('');
       setPort('3717');
+      setDisplayName('');
       refreshStatuses();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to connect');
@@ -343,9 +347,11 @@ function DaemonSection({ uiColors, inputStyle, labelStyle }: {
       <label style={labelStyle}>Add Daemon</label>
       <div style={{ fontSize: 11, color: uiColors.appTextMuted, marginBottom: 8 }}>
         Client and daemon must both hold lab-CA-issued certs at ~/.switchboard/tls/.
-        Connection succeeds when both sides validate.
+        Connection succeeds when both sides validate. Use the optional display
+        name to disambiguate multiple daemons on the same host (e.g. per-user
+        daemons running on different ports).
       </div>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
         <div style={{ flex: 1 }}>
           <input
             type="text"
@@ -364,6 +370,16 @@ function DaemonSection({ uiColors, inputStyle, labelStyle }: {
             style={inputStyle}
           />
         </div>
+      </div>
+      <div style={{ marginBottom: 14 }}>
+        <input
+          type="text"
+          value={displayName}
+          onChange={(e) => setDisplayName(e.target.value)}
+          placeholder="display name (optional) — defaults to hostname"
+          style={inputStyle}
+          data-testid="add-daemon-display-name"
+        />
       </div>
       <div style={{ display: 'flex', gap: 8 }}>
         <button
