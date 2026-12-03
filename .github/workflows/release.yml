@@ -35,7 +35,7 @@ jobs:
       - name: Set up Node (host)
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Set up QEMU (for cross-arch container builds)
         if: matrix.docker_platform != ''
@@ -80,7 +80,7 @@ jobs:
           # npm's tree walk keeps the container step scoped to node-pty alone.
           docker run --rm --platform ${{ matrix.docker_platform }} \
             -v "${{ github.workspace }}:/work" -w /work \
-            node:20-bookworm \
+            node:22-bookworm \
             bash -c "cd node_modules/node-pty && (node scripts/prebuild.js || npx node-gyp rebuild) && node scripts/post-install.js && cd /work && ARCH=${{ matrix.arch }} bash scripts/build-daemon-tarball.sh"
 
       - name: Verify tarball
@@ -109,7 +109,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Download all tarball artifacts into release/
         uses: actions/download-artifact@v4

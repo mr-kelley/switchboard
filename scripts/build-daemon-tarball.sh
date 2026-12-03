@@ -29,7 +29,7 @@
 
 set -euo pipefail
 
-NODE_VERSION="${NODE_VERSION:-20.19.0}"
+NODE_VERSION="${NODE_VERSION:-22.11.0}"
 VERSION=$(node -p "require('./package.json').version")
 ARCH="${ARCH:-linux-x64}"
 OUT_DIR=release
