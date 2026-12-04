@@ -4,8 +4,11 @@
 Switchboard is a Slack-style multi-session terminal manager built for developers who run AI coding agents in parallel. Electron desktop app with React UI, xterm.js terminals. PTYs run on a standalone daemon process; the Electron client is a daemon client. Repository: `gits/switchboard`. Current phase: **Flow II (v4) complete; between milestones (v6 Fleet next, blocked on GH issue)**.
 
 ## Active Work
-- **Milestone:** Fleet (v6). Sprint 21 (Issue #47) live-verified end-to-end on multiple Linux targets: paired daemons persist across client restarts; parallel daemons work; sessions on valid cwd accept input and stream output. rc.2–rc.6 (PR #50 + PR #51 merged) tightened tarball bundling, remote-daemon binding, install-service restart, cwd validation, and error surfacing.
-- **In progress:** rc.7 — bundle Node.js runtime in the daemon tarball. Live-test revealed a shared-host target with no user-installable Node. `scripts/build-daemon-tarball.sh` now downloads and embeds Node 20 LTS (cached under `.cache/node/`); `bin/node` lands inside the tarball at `switchboard-daemon/bin/node`. Provisioner drops the Node probe; systemd unit's ExecStart uses the bundled binary. Tarball grew from 176 KB → 35 MB; on-target install now works with zero Node prerequisites. Governed by DEC-000009 (supersedes DEC-000008's `assume Node on target` posture).
+- **Milestone:** Fleet (v6). Live fleet is on rc.15 (daemon deployment to `mainmast3` pending as of 2026-12-04 to pick up the replay-sanitization fix from Sprint 24).
+- **Planned, in order:**
+  - **Sprint 27 — Reorderable session groups + reusable GitHub Releases client.** Client-only. Lands first; a prerequisite for Sprint 28's "update available" UX. File: `sprints/fleet/27-reorder-and-releases-client.md`.
+  - **Sprint 28 — Daemon self-update over mTLS WSS.** Keystone of the "eliminate SSH from lab ops" goal. Consumes Sprint 27's Releases client. File: `sprints/fleet/28-daemon-self-update.md`.
+  - **Sprint 29 — Client self-update (AppImage).** Planned for after Sprint 28; not yet drafted. Tracked on BACKLOG under v6.
 
 ## Recent Completions
 - Sprint 21 plan (v6 Fleet Sprint 1): `sprints/fleet/21-remote-daemon-provisioning.md` drafted, `BACKLOG.md` v6 row 1 linked to Issue #47. PR #48 merged — 2026-07-31.
