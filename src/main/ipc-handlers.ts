@@ -7,6 +7,19 @@ import * as desktopInstall from './desktop-install';
 import { RemoteProvisioner, type StepId } from './remote-provisioner';
 import type { RemoteProvisionRequest } from '../shared/types';
 import type { SwitchboardPreferences, NotificationPriority } from '../shared/types';
+import { createGithubReleasesClient, type GithubReleasesClient } from './github-releases-client';
+import * as fs from 'fs';
+import * as path from 'path';
+
+function loadPackageJsonForReleases(): { homepage?: string; version?: string } {
+  try {
+    const raw = fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf-8');
+    const parsed = JSON.parse(raw) as { homepage?: string; version?: string };
+    return { homepage: parsed.homepage, version: parsed.version };
+  } catch {
+    return { version: app.getVersion() };
+  }
+}
 
 const NOTIFICATION_PRIORITIES: NotificationPriority[] = ['high', 'normal', 'silent'];
 
@@ -20,8 +33,23 @@ function broadcast(channel: string, data: unknown): void {
 export function registerIpcHandlers(
   connectionManager: ConnectionManager,
   localDaemon?: LocalDaemon,
+  releasesClient?: GithubReleasesClient,
 ): void {
   const preferencesStore = new PreferencesStore();
+  // Lazy construction so an unresolvable owner/repo doesn't crash IPC setup.
+  let releasesInstance: GithubReleasesClient | null = releasesClient ?? null;
+  const releasesFactoryError: { current: Error | null } = { current: null };
+  const getReleases = (): GithubReleasesClient => {
+    if (releasesInstance) return releasesInstance;
+    if (releasesFactoryError.current) throw releasesFactoryError.current;
+    try {
+      releasesInstance = createGithubReleasesClient({ packageJson: loadPackageJsonForReleases() });
+      return releasesInstance;
+    } catch (err) {
+      releasesFactoryError.current = err as Error;
+      throw err;
+    }
+  };
 
   // --- Session commands (all route to daemon) ---
 
@@ -270,6 +298,26 @@ export function registerIpcHandlers(
   ipcMain.handle('desktop-integration:uninstall', async () => {
     const result = await desktopInstall.uninstall();
     return { ...result, status: desktopInstall.getStatus() };
+  });
+
+  // --- GitHub Releases (metadata only; no asset download) ---
+
+  ipcMain.handle('github:releases:latest', () => {
+    return getReleases().latest();
+  });
+
+  ipcMain.handle('github:releases:list-since', (_event, version: string) => {
+    if (typeof version !== 'string' || !version) {
+      throw new Error('github:releases:list-since requires a non-empty version string');
+    }
+    return getReleases().listSince(version);
+  });
+
+  ipcMain.handle('github:releases:by-tag', (_event, tag: string) => {
+    if (typeof tag !== 'string' || !tag) {
+      throw new Error('github:releases:by-tag requires a non-empty tag string');
+    }
+    return getReleases().releaseByTag(tag);
   });
 
   // --- Dialog ---

@@ -122,6 +122,7 @@ export interface SwitchboardPreferences {
   notificationPriorities: Record<string, NotificationPriority>;
   sessionTemplates: SessionTemplate[];
   sessionGroups: Record<string, SessionGroup>;
+  sessionGroupOrder: string[];
 }
 
 /** API exposed by the preload script via contextBridge. */
@@ -182,6 +183,11 @@ export interface SwitchboardAPI {
     save(prefs: SwitchboardPreferences): Promise<void>;
     reset(): Promise<SwitchboardPreferences>;
     onChanged(callback: (prefs: SwitchboardPreferences) => void): () => void;
+  };
+  releases: {
+    latest(): Promise<import('./release-types').ReleaseInfo>;
+    listSince(version: string): Promise<import('./release-types').ReleaseInfo[]>;
+    byTag(tag: string): Promise<import('./release-types').ReleaseInfo>;
   };
 }
 

@@ -202,6 +202,17 @@ const api = {
       return () => ipcRenderer.removeListener('preferences:changed', handler);
     },
   },
+  releases: {
+    latest() {
+      return ipcRenderer.invoke('github:releases:latest');
+    },
+    listSince(version: string) {
+      return ipcRenderer.invoke('github:releases:list-since', version);
+    },
+    byTag(tag: string) {
+      return ipcRenderer.invoke('github:releases:by-tag', tag);
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld('switchboard', api);

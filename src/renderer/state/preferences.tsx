@@ -23,6 +23,11 @@ function getDefaultPreferences(): SwitchboardPreferences {
     cursorBlink: true,
     scrollbackLines: 5000,
     customCssPath: null,
+    daemonConnections: [],
+    notificationPriorities: {},
+    sessionTemplates: [],
+    sessionGroups: {},
+    sessionGroupOrder: [],
   };
 }
 

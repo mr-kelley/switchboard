@@ -40,4 +40,13 @@ describe('preload script', () => {
     expect(exposedApi).not.toHaveProperty('process');
     expect(exposedApi).not.toHaveProperty('Buffer');
   });
+
+  it('exposes releases.latest / listSince / byTag', async () => {
+    await import('../../src/main/preload');
+    const releases = (exposedApi as { releases?: Record<string, unknown> }).releases;
+    expect(releases).toBeDefined();
+    expect(typeof releases!.latest).toBe('function');
+    expect(typeof releases!.listSince).toBe('function');
+    expect(typeof releases!.byTag).toBe('function');
+  });
 });

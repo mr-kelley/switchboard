@@ -130,5 +130,21 @@ describe('PreferencesStore', () => {
     expect(defaults.notificationPriorities).toEqual({});
     expect(defaults.sessionTemplates).toEqual([]);
     expect(defaults.sessionGroups).toEqual({});
+    expect(defaults.sessionGroupOrder).toEqual([]);
+  });
+
+  it('round-trips sessionGroupOrder across save/load', () => {
+    const order = ['daemon-localhost', 'daemon-vm-a', 'group-abc'];
+    const prefs = { ...getDefaultPreferences(), sessionGroupOrder: order };
+    store.save(prefs);
+    const loaded = store.load();
+    expect(loaded.sessionGroupOrder).toEqual(order);
+  });
+
+  it('adopts a saved sessionGroupOrder even when defaults are empty (open-list posture)', () => {
+    const partial = { sessionGroupOrder: ['daemon-vm-b', 'daemon-localhost'] };
+    fs.writeFileSync(storePath, JSON.stringify(partial), 'utf-8');
+    const prefs = store.load();
+    expect(prefs.sessionGroupOrder).toEqual(['daemon-vm-b', 'daemon-localhost']);
   });
 });

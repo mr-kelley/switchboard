@@ -47,6 +47,7 @@
 | Desktop Integration | `specs/src/main/desktop-install-spec.md` | active |
 | SSH Client | `specs/src/main/ssh-client-spec.md` | active |
 | Remote Provisioner | `specs/src/main/remote-provisioner-spec.md` | active |
+| GitHub Releases Client | `specs/src/main/github-releases-client-spec.md` | active |
 | Remote Provisioning Modal | `specs/src/renderer/components/RemoteProvisioningModal-spec.md` | active |
 | Shared Types | `specs/src/shared/types-spec.md` | active |
 | Preferences Store | `specs/src/main/preferences-store-spec.md` | active |
