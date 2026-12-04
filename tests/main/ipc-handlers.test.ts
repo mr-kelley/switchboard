@@ -19,6 +19,8 @@ vi.mock('electron', () => ({
   },
   app: {
     getPath: vi.fn().mockReturnValue(path.join(os.tmpdir(), 'switchboard-test-ipc')),
+    getAppPath: vi.fn().mockReturnValue(path.join(os.tmpdir(), 'switchboard-test-app')),
+    getVersion: vi.fn().mockReturnValue('0.0.0-test'),
   },
   dialog: {
     showOpenDialog: vi.fn(),
@@ -169,6 +171,55 @@ describe('IPC Handlers', () => {
 
     it('registers the mTLS add-and-connect handler', () => {
       expect(handlers.has('daemon:add-and-connect')).toBe(true);
+    });
+  });
+
+  describe('github:releases:*', () => {
+    let mockReleases: {
+      latest: ReturnType<typeof vi.fn>;
+      listSince: ReturnType<typeof vi.fn>;
+      releaseByTag: ReturnType<typeof vi.fn>;
+      clearCache: ReturnType<typeof vi.fn>;
+    };
+
+    beforeEach(() => {
+      handlers.clear();
+      mockReleases = {
+        latest: vi.fn().mockResolvedValue({ tag: 'v0.0.1', version: '0.0.1', publishedAt: '', assets: [] }),
+        listSince: vi.fn().mockResolvedValue([]),
+        releaseByTag: vi.fn().mockResolvedValue({ tag: 'v0.0.1', version: '0.0.1', publishedAt: '', assets: [] }),
+        clearCache: vi.fn(),
+      };
+      registerIpcHandlers(mockConnectionManager, undefined, mockReleases);
+    });
+
+    it('registers latest, list-since, and by-tag handlers', () => {
+      expect(handlers.has('github:releases:latest')).toBe(true);
+      expect(handlers.has('github:releases:list-since')).toBe(true);
+      expect(handlers.has('github:releases:by-tag')).toBe(true);
+    });
+
+    it('latest() routes to the injected client', async () => {
+      await handlers.get('github:releases:latest')!({});
+      expect(mockReleases.latest).toHaveBeenCalledOnce();
+    });
+
+    it('list-since() rejects empty version arg', () => {
+      expect(() => handlers.get('github:releases:list-since')!({}, '')).toThrow('non-empty version');
+    });
+
+    it('list-since() routes with the version arg', async () => {
+      await handlers.get('github:releases:list-since')!({}, '0.5.0-rc.14');
+      expect(mockReleases.listSince).toHaveBeenCalledWith('0.5.0-rc.14');
+    });
+
+    it('by-tag() rejects empty tag arg', () => {
+      expect(() => handlers.get('github:releases:by-tag')!({}, '')).toThrow('non-empty tag');
+    });
+
+    it('by-tag() routes with the tag arg', async () => {
+      await handlers.get('github:releases:by-tag')!({}, 'v0.5.0-rc.16');
+      expect(mockReleases.releaseByTag).toHaveBeenCalledWith('v0.5.0-rc.16');
     });
   });
 });

@@ -8,9 +8,9 @@ import {
   useSensor,
   useSensors,
   PointerSensor,
-  useDroppable,
 } from '@dnd-kit/core';
-import { SortableContext, verticalListSortingStrategy, arrayMove } from '@dnd-kit/sortable';
+import { SortableContext, verticalListSortingStrategy, arrayMove, useSortable } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { useSessions } from '../state/sessions';
 import { usePreferences } from '../state/preferences';
 import { useQueuedPrompts } from '../state/queued-prompts';
@@ -31,6 +31,31 @@ export function hostGroupKey(daemonId: string): string {
 
 export function isHostGroup(key: string): boolean {
   return key.startsWith('daemon-');
+}
+
+export function isGroupKey(id: string): boolean {
+  return id.startsWith('daemon-') || id.startsWith('group-');
+}
+
+/**
+ * Reorder `computed` groups by `order`. Groups not listed in `order` keep their
+ * original relative position after all explicitly-ordered groups. No-op when
+ * `order` is empty — preserves back-compat with pre-Sprint-27 preferences.
+ */
+export function applyGroupOrder(computed: ComputedGroup[], order: string[]): ComputedGroup[] {
+  if (!order || order.length === 0) return computed;
+  const byKey = new Map(computed.map((g) => [g.key, g]));
+  const result: ComputedGroup[] = [];
+  const consumed = new Set<string>();
+  for (const key of order) {
+    const g = byKey.get(key);
+    if (g && !consumed.has(key)) {
+      result.push(g);
+      consumed.add(key);
+    }
+  }
+  for (const g of computed) if (!consumed.has(g.key)) result.push(g);
+  return result;
 }
 
 export function friendlyDaemonName(daemonId: string): string {
@@ -154,14 +179,25 @@ function GroupSection({
   onToggle: (group: ComputedGroup) => void;
   uiColors: Record<string, string>;
 }): React.ReactElement {
-  const { setNodeRef } = useDroppable({ id: group.key });
+  // useSortable both registers the group as a drop target for cross-group
+  // session drags (same role useDroppable used to play) AND makes the header
+  // itself draggable so groups can be reordered.
+  const { setNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({ id: group.key });
   const attentionCount = group.sessions.filter((s) => s.status === 'needs-attention').length;
+  const style: React.CSSProperties = {
+    marginBottom: 4,
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : 1,
+  };
 
   return (
-    <div ref={setNodeRef} data-testid={`group-${group.key}`} style={{ marginBottom: 4 }}>
+    <div ref={setNodeRef} data-testid={`group-${group.key}`} style={style}>
       <button
         data-testid={`group-header-${group.key}`}
         onClick={() => onToggle(group)}
+        {...attributes}
+        {...listeners}
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -175,7 +211,7 @@ function GroupSection({
           fontWeight: 600,
           textTransform: 'uppercase',
           letterSpacing: '0.04em',
-          cursor: 'pointer',
+          cursor: 'grab',
           textAlign: 'left',
         }}
       >
@@ -233,7 +269,10 @@ export default function Sidebar(): React.ReactElement {
     return () => { active = false; unsub(); };
   }, []);
 
-  const computed = computeGroups(state.sessions, prefs.sessionGroups ?? {}, daemonNames);
+  const computed = applyGroupOrder(
+    computeGroups(state.sessions, prefs.sessionGroups ?? {}, daemonNames),
+    prefs.sessionGroupOrder ?? [],
+  );
 
   // Sync the dnd working copy from props when not actively dragging.
   useEffect(() => {
@@ -274,6 +313,9 @@ export default function Sidebar(): React.ReactElement {
   const handleDragOver = useCallback((e: DragOverEvent) => {
     const { active, over } = e;
     if (!over) return;
+    // Group-header reorders resolve at drag-end only; skip the live container
+    // shuffle that session drags rely on.
+    if (isGroupKey(String(active.id))) return;
     const activeContainer = findContainer(String(active.id));
     const overContainer = findContainer(String(over.id));
     if (!activeContainer || !overContainer || activeContainer === overContainer) return;
@@ -294,6 +336,22 @@ export default function Sidebar(): React.ReactElement {
     const { active, over } = e;
     setActiveId(null);
     if (!over) return;
+
+    // Branch 1: group-header reorder. Fires only when both ends are group keys;
+    // a group dropped onto a session (or any other mixed shape) is treated as
+    // a no-op rather than silently mutating session order.
+    if (isGroupKey(String(active.id))) {
+      if (!isGroupKey(String(over.id))) return;
+      const oldIndex = groupOrder.indexOf(String(active.id));
+      const newIndex = groupOrder.indexOf(String(over.id));
+      if (oldIndex < 0 || newIndex < 0 || oldIndex === newIndex) return;
+      const nextOrder = arrayMove(groupOrder, oldIndex, newIndex);
+      setGroupOrder(nextOrder);
+      updatePrefs({ sessionGroupOrder: nextOrder });
+      return;
+    }
+
+    // Branch 2: session reorder / cross-group move (existing behavior).
     const activeContainer = findContainer(String(active.id));
     const overContainer = findContainer(String(over.id));
     if (!activeContainer || !overContainer) return;
@@ -309,7 +367,7 @@ export default function Sidebar(): React.ReactElement {
       }
     }
     persist(next, groupOrder);
-  }, [items, groupOrder, findContainer, persist]);
+  }, [items, groupOrder, findContainer, persist, updatePrefs]);
 
   const handleContextMenu = useCallback((sessionId: string, e: React.MouseEvent) => {
     if (activeId) return;
@@ -404,20 +462,22 @@ export default function Sidebar(): React.ReactElement {
             onDragEnd={handleDragEnd}
             onDragCancel={() => setActiveId(null)}
           >
-            {computed.map((group) => (
-              <GroupSection
-                key={group.key}
-                group={group}
-                sessionMap={sessionMap}
-                activeSessionId={state.activeSessionId}
-                unread={state.unreadSessions}
-                queued={queuedState.queued}
-                onSelect={setActiveSession}
-                onContextMenu={handleContextMenu}
-                onToggle={handleToggleGroup}
-                uiColors={uiColors as unknown as Record<string, string>}
-              />
-            ))}
+            <SortableContext items={groupOrder} strategy={verticalListSortingStrategy}>
+              {computed.map((group) => (
+                <GroupSection
+                  key={group.key}
+                  group={group}
+                  sessionMap={sessionMap}
+                  activeSessionId={state.activeSessionId}
+                  unread={state.unreadSessions}
+                  queued={queuedState.queued}
+                  onSelect={setActiveSession}
+                  onContextMenu={handleContextMenu}
+                  onToggle={handleToggleGroup}
+                  uiColors={uiColors as unknown as Record<string, string>}
+                />
+              ))}
+            </SortableContext>
           </DndContext>
         )}
       </div>

@@ -2,7 +2,7 @@
 sprint: 27
 title: Reorderable session groups + reusable GitHub Releases client
 milestone: Fleet
-status: planned
+status: implemented
 issue: n/a (surfaced from the Sprint 28 planning discussion, 2026-12-04)
 ---
 
