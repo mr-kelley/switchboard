@@ -178,6 +178,41 @@ describe('graphical env forwarding helpers', () => {
   });
 });
 
+describe('ConnectionManager update state (Sprint 28)', () => {
+  let mockStore: any;
+  let cm: ConnectionManager;
+
+  beforeEach(() => {
+    mockStore = {
+      load: vi.fn().mockReturnValue({ daemonConnections: [], notificationPriorities: {} }),
+      save: vi.fn(),
+    };
+    cm = new ConnectionManager(mockStore);
+  });
+
+  it('getUpdateStates reports an empty state for a disconnected daemon', () => {
+    cm.addConnection(makeConfig('daemon-a'));
+    const states = cm.getUpdateStates();
+    expect(states).toHaveLength(1);
+    expect(states[0]).toEqual({
+      daemonId: 'daemon-a',
+      version: undefined,
+      arch: undefined,
+      rollbackVersion: undefined,
+      availableVersion: undefined,
+    });
+  });
+
+  it('setReleasesClient does not throw when no daemons are tracked', () => {
+    expect(() => cm.setReleasesClient({
+      latest: vi.fn(),
+      listSince: vi.fn(),
+      releaseByTag: vi.fn(),
+      clearCache: vi.fn(),
+    })).not.toThrow();
+  });
+});
+
 describe('ConnectionManager priority resolution', () => {
   it('returns the stored priority and defaults to normal', () => {
     const store: any = {

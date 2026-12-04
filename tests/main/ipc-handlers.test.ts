@@ -53,6 +53,9 @@ describe('IPC Handlers', () => {
       close: vi.fn(),
       rename: vi.fn(),
       addAndConnect: vi.fn(),
+      getUpdateStates: vi.fn().mockReturnValue([]),
+      updateDaemon: vi.fn().mockResolvedValue('0.5.0-rc.16'),
+      setReleasesClient: vi.fn(),
     };
     registerIpcHandlers(mockConnectionManager);
   });
@@ -220,6 +223,53 @@ describe('IPC Handlers', () => {
     it('by-tag() routes with the tag arg', async () => {
       await handlers.get('github:releases:by-tag')!({}, 'v0.5.0-rc.16');
       expect(mockReleases.releaseByTag).toHaveBeenCalledWith('v0.5.0-rc.16');
+    });
+  });
+
+  describe('daemon:update-* (Sprint 28)', () => {
+    let mockReleases: {
+      latest: ReturnType<typeof vi.fn>;
+      listSince: ReturnType<typeof vi.fn>;
+      releaseByTag: ReturnType<typeof vi.fn>;
+      clearCache: ReturnType<typeof vi.fn>;
+    };
+
+    beforeEach(() => {
+      handlers.clear();
+      mockReleases = {
+        latest: vi.fn().mockResolvedValue({ tag: 'v0.5.0-rc.16', version: '0.5.0-rc.16', publishedAt: '', assets: [] }),
+        listSince: vi.fn().mockResolvedValue([]),
+        releaseByTag: vi.fn().mockResolvedValue({ tag: 'v0.5.0-rc.17', version: '0.5.0-rc.17', publishedAt: '', assets: [] }),
+        clearCache: vi.fn(),
+      };
+      registerIpcHandlers(mockConnectionManager, undefined, mockReleases);
+    });
+
+    it('update-states returns the ConnectionManager snapshot', async () => {
+      await handlers.get('daemon:update-states')!({});
+      expect(mockConnectionManager.getUpdateStates).toHaveBeenCalledOnce();
+    });
+
+    it('update-trigger rejects a missing daemonId', async () => {
+      await expect(handlers.get('daemon:update-trigger')!({}, {})).rejects.toThrow('daemonId');
+    });
+
+    it('update-trigger fetches latest by default and routes to updateDaemon', async () => {
+      await handlers.get('daemon:update-trigger')!({}, { daemonId: 'pi4' });
+      expect(mockReleases.latest).toHaveBeenCalledOnce();
+      expect(mockConnectionManager.updateDaemon).toHaveBeenCalledWith(
+        'pi4',
+        expect.objectContaining({ version: '0.5.0-rc.16' }),
+      );
+    });
+
+    it('update-trigger honors an explicit tag', async () => {
+      await handlers.get('daemon:update-trigger')!({}, { daemonId: 'pi4', tag: 'v0.5.0-rc.17' });
+      expect(mockReleases.releaseByTag).toHaveBeenCalledWith('v0.5.0-rc.17');
+      expect(mockConnectionManager.updateDaemon).toHaveBeenCalledWith(
+        'pi4',
+        expect.objectContaining({ version: '0.5.0-rc.17' }),
+      );
     });
   });
 });

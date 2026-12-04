@@ -99,7 +99,7 @@ function releaseFromRaw(raw: RawRelease): ReleaseInfo {
   };
 }
 
-function compareSemverLike(a: string, b: string): number {
+export function compareSemverLike(a: string, b: string): number {
   const parse = (v: string): [number[], string] => {
     const [core, pre = ''] = v.split('-', 2);
     const nums = core.split('.').map((n) => Number.parseInt(n, 10) || 0);

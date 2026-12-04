@@ -59,7 +59,10 @@ describe('systemd-installer.renderUnitFile', () => {
     expect(text).toContain('[Unit]');
     expect(text).toContain('Description=Switchboard daemon');
     expect(text).toContain('ExecStart=/usr/bin/node /opt/sb/daemon.js');
-    expect(text).toContain('Restart=on-failure');
+    // Sprint 28 — Restart=always is required so the daemon can exit cleanly
+    // after staging an update and let systemd bring it back.
+    expect(text).toContain('Restart=always');
+    expect(text).toContain('RestartSec=2');
     expect(text).toContain('WantedBy=default.target');
     expect(text).not.toContain('ELECTRON_RUN_AS_NODE');
   });

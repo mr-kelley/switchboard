@@ -2,7 +2,7 @@
 sprint: 28
 title: Daemon self-update over mTLS WSS (no-SSH update path)
 milestone: Fleet
-status: planned
+status: implemented
 issue: n/a (surfaced from the 2026-12-04 lab-update discussion)
 ---
 

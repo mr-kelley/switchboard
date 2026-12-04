@@ -1,5 +1,6 @@
 import * as os from 'os';
 import * as fs from 'fs';
+import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { loadConfig } from './config';
 import { PtyManager } from './pty-manager';
@@ -8,9 +9,44 @@ import { OutputBuffer } from './output-buffer';
 import { SessionStore } from './session-store';
 import { QueuedPrompts } from './queued-prompts';
 import { TransportServer, type ClientConnection } from './transport';
-import type { ClientMessage, SessionInfo } from '../shared/protocol';
+import {
+  DaemonUpdater,
+  parseArchLabel,
+  readMarker,
+  writeMarker,
+  pruneOldInstalls,
+  type UpdateMarker,
+} from './updater';
+import type { ClientMessage, DaemonUpdateMessage, SessionInfo } from '../shared/protocol';
 
-const VERSION = '0.3.0-dev';
+/**
+ * Read the shipped package.json version at runtime. In dev the daemon runs
+ * from dist/daemon/daemon/daemon.js and the project root (3 levels up) holds
+ * package.json. In prod the versioned install dir (switchboard-daemon-<v>-<arch>/)
+ * holds a package.json copy — see scripts/build-daemon-tarball.sh. Falls back
+ * to 'unknown' so a missing package.json never prevents the daemon from booting.
+ */
+function readDaemonVersion(): string {
+  // From dist/daemon/daemon/daemon.js → ../../../package.json.
+  const candidates = [
+    path.resolve(__dirname, '..', '..', '..', 'package.json'),
+    path.resolve(__dirname, '..', '..', 'package.json'),
+  ];
+  for (const p of candidates) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(p, 'utf-8'));
+      if (typeof pkg.version === 'string') return pkg.version;
+    } catch { /* try next */ }
+  }
+  return 'unknown';
+}
+
+export interface DaemonOptions {
+  /** Override the verify timer duration; tests use a short value. */
+  verifyTimerMs?: number;
+  /** Override the install root; default follows ~/.local/share/switchboard. */
+  installRoot?: string;
+}
 
 export class Daemon {
   private ptyManager: PtyManager;
@@ -22,9 +58,34 @@ export class Daemon {
   private transport: TransportServer;
   private config: ReturnType<typeof loadConfig>;
   private persistTimer: ReturnType<typeof setInterval> | null = null;
+  private updater: DaemonUpdater;
+  private version: string;
+  private arch: string;
+  /**
+   * Set when a prior update was rolled back by the watchdog. Surfaced in
+   * every auth:ok for this process's lifetime so the client can render the
+   * amber on-rollback indicator. Cleared only by the next successful update.
+   */
+  private rollbackVersion?: string;
+  private verifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private exiting = false;
+  private readonly options: DaemonOptions;
 
-  constructor(configPath?: string) {
+  constructor(configPath?: string, options: DaemonOptions = {}) {
     this.config = loadConfig(configPath);
+    this.options = options;
+    this.version = readDaemonVersion();
+    this.arch = parseArchLabel(process.platform, process.arch);
+
+    const installRoot = options.installRoot
+      ?? path.join(os.homedir(), '.local', 'share', 'switchboard');
+    this.updater = new DaemonUpdater({
+      switchboardHome: process.env.SWITCHBOARD_HOME || path.join(os.homedir(), '.switchboard'),
+      installRoot,
+      currentVersion: this.version,
+      currentArch: this.arch,
+    });
+    this.updater.cleanupStaleLock();
 
     this.sessionStore = new SessionStore(this.config.sessionPersistPath);
     this.queuedPrompts = new QueuedPrompts(this.config.sessionPersistPath);
@@ -114,6 +175,9 @@ export class Daemon {
       this.persistSessions();
     });
 
+    // Resolve any update marker from a prior install → rollback surfacing.
+    this.resolveUpdateState();
+
     // Transport server (mTLS — server presents lab-CA-signed cert, requires
     // client cert also signed by the lab CA, extracts SAN FQDN as identity).
     const daemonId = randomUUID();
@@ -128,7 +192,9 @@ export class Daemon {
         },
         daemonId,
         hostname: os.hostname(),
-        version: VERSION,
+        version: this.version,
+        arch: this.arch,
+        rollbackVersion: this.rollbackVersion,
       },
       (conn, msg) => this.handleMessage(conn, msg)
     );
@@ -189,6 +255,10 @@ export class Daemon {
       clearInterval(this.persistTimer);
       this.persistTimer = null;
     }
+    if (this.verifyTimer) {
+      clearTimeout(this.verifyTimer);
+      this.verifyTimer = null;
+    }
 
     // Persist all buffers
     for (const buf of this.buffers.values()) {
@@ -198,6 +268,82 @@ export class Daemon {
     this.ptyManager.closeAll();
     await this.transport.stop();
     console.log('Daemon stopped.');
+  }
+
+  /**
+   * Called from the constructor. Inspects update-marker.json to decide:
+   *  - status === 'reverted': we booted after a failed update. Surface
+   *    marker.incoming as rollbackVersion on every auth:ok for this process.
+   *  - status absent: we booted after a staged update and the watchdog did
+   *    not revert us. Start a 60s timer that promotes the marker to
+   *    status=verified and runs retention prune.
+   *  - status === 'verified' or no marker: nothing to do.
+   */
+  private resolveUpdateState(): void {
+    const marker = readMarker(this.getSwitchboardHome());
+    if (!marker) return;
+
+    if (marker.status === 'reverted') {
+      this.rollbackVersion = marker.incoming;
+      return;
+    }
+
+    if (marker.status === 'verified') {
+      return;
+    }
+
+    // Unverified marker + we are running: schedule self-attestation.
+    const ms = this.options.verifyTimerMs ?? 60_000;
+    this.verifyTimer = setTimeout(() => this.verifyUpdate(marker), ms);
+  }
+
+  /**
+   * Runs at T+verifyTimerMs after boot when an unverified marker was seen on
+   * startup. Writes status=verified + verifiedAt and prunes older versioned
+   * install dirs, keeping current's target and marker.previousDir.
+   */
+  private verifyUpdate(marker: UpdateMarker): void {
+    if (this.exiting) return;
+    const updated: UpdateMarker = {
+      ...marker,
+      status: 'verified',
+      verifiedAt: new Date().toISOString(),
+    };
+    try {
+      writeMarker(this.getSwitchboardHome(), updated);
+      pruneOldInstalls(
+        this.getInstallRoot(),
+        this.getSwitchboardHome(),
+        [marker.incomingDir, marker.previousDir],
+      );
+      console.log(`[update] verified ${marker.incoming}; pruned old installs`);
+    } catch (err) {
+      console.warn(`[update] verification failed: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+
+  private getSwitchboardHome(): string {
+    return process.env.SWITCHBOARD_HOME || path.join(os.homedir(), '.switchboard');
+  }
+
+  private getInstallRoot(): string {
+    return this.options.installRoot
+      ?? path.join(os.homedir(), '.local', 'share', 'switchboard');
+  }
+
+  /**
+   * Visible for tests. Reflects the arch label the daemon reports on auth:ok.
+   */
+  getArch(): string {
+    return this.arch;
+  }
+
+  getVersion(): string {
+    return this.version;
+  }
+
+  getRollbackVersion(): string | undefined {
+    return this.rollbackVersion;
   }
 
   private handleClientConnect(conn: ClientConnection): void {
@@ -268,13 +414,47 @@ export class Daemon {
       case 'session:replay-request':
         this.handleReplayRequest(conn, msg.sessionId);
         break;
+      case 'daemon:update':
+        this.handleDaemonUpdate(conn, msg);
+        break;
       default:
         this.transport.send(conn.id, {
           type: 'error',
           code: 'UNKNOWN_MESSAGE',
-          message: `Unknown message type: ${msg.type}`,
+          message: `Unknown message type: ${(msg as { type: string }).type}`,
         });
     }
+  }
+
+  /**
+   * Stage an incoming daemon:update, reply with staged or rejected, then —
+   * on success — exit cleanly so systemd's Restart=always brings us back
+   * from the new `current` symlink. See
+   * sprints/fleet/28-daemon-self-update.md.
+   */
+  private async handleDaemonUpdate(conn: ClientConnection, msg: DaemonUpdateMessage): Promise<void> {
+    console.log(`[daemon:update] from ${conn.clientIdentity}: target=${msg.targetVersion} arch=${msg.targetArch}`);
+    const result = await this.updater.stageUpdate(msg);
+    if (!result.ok) {
+      console.warn(`[daemon:update] rejected: ${result.reason}${result.detail ? ` (${result.detail})` : ''}`);
+      this.transport.send(conn.id, {
+        type: 'daemon:update-rejected',
+        reason: result.reason,
+        detail: result.detail,
+      });
+      return;
+    }
+
+    this.transport.send(conn.id, {
+      type: 'daemon:update-staged',
+      version: result.version,
+    });
+    console.log(`[daemon:update] staged ${result.version}; exiting for systemd restart`);
+    // Give the staged response a chance to flush before exit.
+    this.exiting = true;
+    setTimeout(() => {
+      this.stop().finally(() => process.exit(0));
+    }, 250);
   }
 
   private handleSpawn(

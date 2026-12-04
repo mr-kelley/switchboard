@@ -49,4 +49,13 @@ describe('preload script', () => {
     expect(typeof releases!.listSince).toBe('function');
     expect(typeof releases!.byTag).toBe('function');
   });
+
+  it('exposes daemon.updateStates / onUpdateState / triggerUpdate (Sprint 28)', async () => {
+    await import('../../src/main/preload');
+    const daemon = (exposedApi as { daemon?: Record<string, unknown> }).daemon;
+    expect(daemon).toBeDefined();
+    expect(typeof daemon!.updateStates).toBe('function');
+    expect(typeof daemon!.onUpdateState).toBe('function');
+    expect(typeof daemon!.triggerUpdate).toBe('function');
+  });
 });

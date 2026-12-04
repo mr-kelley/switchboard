@@ -162,6 +162,10 @@ export interface SwitchboardAPI {
     onStatusChanged(callback: (daemonId: string, name: string, status: string) => void): () => void;
     onConnected(callback: (daemonId: string, name: string) => void): () => void;
     onError(callback: (err: { daemonId: string; daemonName: string; code: string; message: string }) => void): () => void;
+    /** Sprint 28 — daemon self-update. */
+    updateStates(): Promise<DaemonUpdateState[]>;
+    onUpdateState(callback: (state: DaemonUpdateState) => void): () => void;
+    triggerUpdate(daemonId: string, tag?: string): Promise<string>;
     localService: {
       status(): Promise<{ installed: boolean; running: boolean; pid?: number; installBlocked?: boolean; installBlockedReason?: string }>;
       install(): Promise<{ ok: boolean; message?: string }>;
@@ -189,6 +193,19 @@ export interface SwitchboardAPI {
     listSince(version: string): Promise<import('./release-types').ReleaseInfo[]>;
     byTag(tag: string): Promise<import('./release-types').ReleaseInfo>;
   };
+}
+
+/**
+ * Sprint 28 — per-daemon self-update state surfaced from the main process
+ * to the renderer. Kept here (not in release-types) because it mixes the
+ * release metadata with per-daemon fields (arch, rollbackVersion).
+ */
+export interface DaemonUpdateState {
+  daemonId: string;
+  version?: string;
+  arch?: string;
+  rollbackVersion?: string;
+  availableVersion?: import('./release-types').ReleaseInfo;
 }
 
 export interface DesktopIntegrationStatus {

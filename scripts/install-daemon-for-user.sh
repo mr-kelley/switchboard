@@ -152,6 +152,27 @@ EOF
 fi
 
 # --- 3. Write systemd user unit. ---
+# Sprint 28: Restart=always is required so the daemon can exit cleanly after
+# staging an update and let systemd bring it back. Watchdog hooks are optional
+# here; they're only wired when the daemon script lives under a `current`
+# symlink that points at a tarball-provisioned install (the standard remote-
+# provision layout). For hand-rolled installs that pass a bare path, we skip
+# the hooks — no versioned install tree, no need for them.
+#
+# Detect the "current" layout: if DAEMON_SCRIPT contains /current/ and a
+# sibling watchdog script exists, enable the hooks.
+WATCHDOG_HOOKS=""
+case "$DAEMON_SCRIPT" in
+    */current/*)
+        CURRENT_ROOT="${DAEMON_SCRIPT%%/current/*}/current"
+        CANDIDATE="$CURRENT_ROOT/bin/switchboard-daemon-watchdog.sh"
+        if [ -x "$CANDIDATE" ]; then
+            WATCHDOG_HOOKS="ExecStartPre=-$CANDIDATE pre-start
+ExecStopPost=-$CANDIDATE post-stop"
+        fi
+        ;;
+esac
+
 cat > "$UNIT_FILE" <<EOF
 [Unit]
 Description=Switchboard daemon (installed by install-daemon-for-user.sh)
@@ -160,7 +181,8 @@ After=default.target
 [Service]
 Type=simple
 ExecStart=$NODE_BIN $DAEMON_SCRIPT
-Restart=on-failure
+$WATCHDOG_HOOKS
+Restart=always
 RestartSec=2
 
 [Install]
