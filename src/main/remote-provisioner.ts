@@ -120,12 +120,20 @@ const STEP_ORDER: StepId[] = [
 
 /**
  * systemd user unit for the mTLS daemon. Bundled Node runtime (DEC-000009);
- * cert dir is the well-known path under $HOME (`transport-mtls-spec.md`).
+ * cert dir is the well-known path under $HOME (transport-mtls-spec.md).
+ *
+ * Sprint 28: ExecStart points at `current/…` — a symlink the daemon's self-
+ * update flow swaps atomically. The watchdog hooks (ExecStartPre / ExecStopPost)
+ * are prefixed with `-` so a non-zero exit from the script never blocks boot.
+ * Restart=always is required so the daemon staging a new install can exit
+ * cleanly and let systemd bring it back from `current`'s new target.
  */
 function buildUnitFile(remoteHome: string): string {
-  const installRoot = `${remoteHome}/.local/share/switchboard/switchboard-daemon`;
-  const nodeBin = `${installRoot}/bin/node`;
-  const daemonJs = `${installRoot}/dist/daemon/daemon/daemon.js`;
+  const installRoot = `${remoteHome}/.local/share/switchboard`;
+  const current = `${installRoot}/current`;
+  const nodeBin = `${current}/bin/node`;
+  const daemonJs = `${current}/dist/daemon/daemon/daemon.js`;
+  const watchdog = `${current}/bin/switchboard-daemon-watchdog.sh`;
   const tlsDir = `${remoteHome}/.switchboard/tls`;
   return [
     '[Unit]',
@@ -139,8 +147,10 @@ function buildUnitFile(remoteHome: string): string {
     'Environment=SWITCHBOARD_HOST=::',
     `Environment=SWITCHBOARD_TLS_DIR=${tlsDir}`,
     `ExecStart=${nodeBin} ${daemonJs}`,
-    'Restart=on-failure',
-    'RestartSec=5',
+    `ExecStartPre=-${watchdog} pre-start`,
+    `ExecStopPost=-${watchdog} post-stop`,
+    'Restart=always',
+    'RestartSec=2',
     '',
     '[Install]',
     'WantedBy=default.target',
@@ -291,9 +301,13 @@ export class RemoteProvisioner {
   }
 
   private async checkExisting(): Promise<void> {
+    // Sprint 28 layout uses current/dist/..., pre-Sprint-28 layout uses the
+    // unversioned switchboard-daemon/. Accept either as "exists".
     const r = await ssh.run(
       this.req.target,
-      'test -f ~/.local/share/switchboard/switchboard-daemon/dist/daemon/daemon/daemon.js && echo yes || echo no',
+      '(test -f ~/.local/share/switchboard/current/dist/daemon/daemon/daemon.js ' +
+      ' || test -f ~/.local/share/switchboard/switchboard-daemon/dist/daemon/daemon/daemon.js) ' +
+      '&& echo yes || echo no',
     );
     const existing = r.stdout.trim() === 'yes';
     this.setStep('check-existing', {
@@ -360,14 +374,27 @@ export class RemoteProvisioner {
   }
 
   private async extract(): Promise<void> {
+    if (!this.probed) throw new Error('extract called before probe-target populated arch');
+    // Sprint 28 layout: extract to switchboard-daemon-<v>-<arch>/, atomically
+    // swap `current` symlink, and clean up any pre-Sprint-28 unversioned
+    // install. The tarball's top-level dir is already the versioned name.
+    const versionedDir = `switchboard-daemon-${this.req.appVersion}-${this.probed.arch}`;
     await ssh.run(
       this.req.target,
       'systemctl --user stop switchboard-daemon 2>/dev/null || true; ' +
-      `mkdir -p ${REMOTE_INSTALL_ROOT} && rm -rf ${REMOTE_INSTALL_ROOT}/switchboard-daemon && ` +
-      `tar -xzf ${REMOTE_TARBALL_TMP} -C ${REMOTE_INSTALL_ROOT} && rm -f ${REMOTE_TARBALL_TMP}`,
+      `mkdir -p ${REMOTE_INSTALL_ROOT} && ` +
+      `rm -rf ${REMOTE_INSTALL_ROOT}/${versionedDir} && ` +
+      `tar -xzf ${REMOTE_TARBALL_TMP} -C ${REMOTE_INSTALL_ROOT} && ` +
+      // Atomic symlink swap: ln creates a new symlink in a sibling name, mv -T
+      // overwrites `current` in a single rename(2) call.
+      `ln -sfn ${versionedDir} ${REMOTE_INSTALL_ROOT}/current.new && ` +
+      `mv -Tf ${REMOTE_INSTALL_ROOT}/current.new ${REMOTE_INSTALL_ROOT}/current && ` +
+      // Clean up legacy unversioned dir if a prior install left one.
+      `rm -rf ${REMOTE_INSTALL_ROOT}/switchboard-daemon && ` +
+      `rm -f ${REMOTE_TARBALL_TMP}`,
       { timeoutMs: 30_000 },
     );
-    this.setStep('extract', { message: `extracted to ${REMOTE_INSTALL_ROOT}/switchboard-daemon` });
+    this.setStep('extract', { message: `installed ${versionedDir}; current → ${versionedDir}` });
   }
 
   private async installService(): Promise<void> {

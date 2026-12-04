@@ -12,6 +12,15 @@ import {
 const PING_INTERVAL_MS = 30_000;
 const PONG_TIMEOUT_MS = 60_000;
 
+/**
+ * Daemon ws max frame payload. Sprint 28's daemon:update message carries a
+ * base64-encoded tarball (~47MB for a ~35MB tarball). 128MB headroom covers
+ * any plausible release artifact without flirting with the ws default
+ * (which varies by bundled version). See
+ * sprints/fleet/28-daemon-self-update.md.
+ */
+export const WS_MAX_PAYLOAD = 128 * 1024 * 1024;
+
 export interface TransportConfig {
   port: number;
   host: string;
@@ -26,6 +35,10 @@ export interface TransportConfig {
   daemonId: string;
   hostname: string;
   version: string;
+  /** Sprint 28 — platform-arch label reported on auth:ok (e.g. 'linux-arm64'). */
+  arch?: string;
+  /** Sprint 28 — set if the daemon booted from a reverted install tree. */
+  rollbackVersion?: string;
 }
 
 export interface ClientConnection {
@@ -95,7 +108,7 @@ export class TransportServer {
           requestCert: true,
           rejectUnauthorized: true,
         });
-        this.wss = new WebSocketServer({ server: this.server });
+        this.wss = new WebSocketServer({ server: this.server, maxPayload: WS_MAX_PAYLOAD });
 
         this.wss.on('connection', (ws, req) => this.handleConnection(ws, req.socket as TLSSocket));
 
@@ -195,13 +208,18 @@ export class TransportServer {
     console.log(`[conn] ${identity} connected (id=${connId})`);
 
     // Unsolicited connection-metadata message so the client learns the daemon's
-    // identity + version without a challenge/response dance.
-    this.send(connId, {
+    // identity + version without a challenge/response dance. Sprint 28 adds
+    // optional arch + rollbackVersion so the client can filter release assets
+    // and render the on-rollback indicator.
+    const authOk: Record<string, unknown> = {
       type: 'auth:ok',
       daemonId: this.config.daemonId,
       hostname: this.config.hostname,
       version: this.config.version,
-    });
+    };
+    if (this.config.arch) authOk.arch = this.config.arch;
+    if (this.config.rollbackVersion) authOk.rollbackVersion = this.config.rollbackVersion;
+    this.send(connId, authOk as { type: string });
     this.onConnect?.(conn);
 
     ws.on('message', (rawData) => {

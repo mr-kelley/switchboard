@@ -7,6 +7,10 @@ import {
   type SessionDataMessage,
   type SessionListMessage,
   type ErrorMessage,
+  type AuthOkMessage,
+  type DaemonUpdateMessage,
+  type DaemonUpdateStagedMessage,
+  type DaemonUpdateRejectedMessage,
 } from '../../src/shared/protocol';
 
 describe('protocol', () => {
@@ -104,6 +108,79 @@ describe('protocol', () => {
       const parsed = deserializeMessage(json) as ErrorMessage;
       expect(parsed.code).toBe('SESSION_NOT_FOUND');
       expect(parsed.context?.sessionId).toBe('abc');
+    });
+  });
+
+  describe('daemon:update (Sprint 28)', () => {
+    it('round-trips a daemon:update message with all fields', () => {
+      const msg: DaemonUpdateMessage = {
+        type: 'daemon:update',
+        seq: 7,
+        tarball: 'ZmFrZS10YXJiYWxs',
+        sha256: 'a'.repeat(64),
+        targetVersion: '0.5.0-rc.16',
+        targetArch: 'linux-arm64',
+      };
+      const parsed = deserializeMessage(serializeMessage(msg)) as DaemonUpdateMessage;
+      expect(parsed.type).toBe('daemon:update');
+      expect(parsed.tarball).toBe('ZmFrZS10YXJiYWxs');
+      expect(parsed.sha256).toHaveLength(64);
+      expect(parsed.targetVersion).toBe('0.5.0-rc.16');
+      expect(parsed.targetArch).toBe('linux-arm64');
+    });
+
+    it('daemon:update-staged round-trips', () => {
+      const msg: DaemonUpdateStagedMessage = {
+        type: 'daemon:update-staged',
+        seq: 8,
+        version: '0.5.0-rc.16',
+      };
+      const parsed = deserializeMessage(serializeMessage(msg)) as DaemonUpdateStagedMessage;
+      expect(parsed.type).toBe('daemon:update-staged');
+      expect(parsed.version).toBe('0.5.0-rc.16');
+    });
+
+    it('daemon:update-rejected round-trips with typed reason', () => {
+      const msg: DaemonUpdateRejectedMessage = {
+        type: 'daemon:update-rejected',
+        seq: 9,
+        reason: 'checksum-mismatch',
+        detail: 'expected abc… got def…',
+      };
+      const parsed = deserializeMessage(serializeMessage(msg)) as DaemonUpdateRejectedMessage;
+      expect(parsed.reason).toBe('checksum-mismatch');
+      expect(parsed.detail).toBe('expected abc… got def…');
+    });
+  });
+
+  describe('auth:ok forward-compat (Sprint 28)', () => {
+    it('accepts an auth:ok without arch or rollbackVersion (older daemon)', () => {
+      const msg: AuthOkMessage = {
+        type: 'auth:ok',
+        seq: 1,
+        daemonId: 'localhost',
+        hostname: 'host',
+        version: '0.5.0-rc.15',
+      };
+      const parsed = deserializeMessage(serializeMessage(msg)) as AuthOkMessage;
+      expect(parsed.version).toBe('0.5.0-rc.15');
+      expect(parsed.arch).toBeUndefined();
+      expect(parsed.rollbackVersion).toBeUndefined();
+    });
+
+    it('accepts an auth:ok with arch and rollbackVersion', () => {
+      const msg: AuthOkMessage = {
+        type: 'auth:ok',
+        seq: 1,
+        daemonId: 'pi4',
+        hostname: 'pi4.lab',
+        version: '0.5.0-rc.15',
+        arch: 'linux-arm64',
+        rollbackVersion: '0.5.0-rc.16',
+      };
+      const parsed = deserializeMessage(serializeMessage(msg)) as AuthOkMessage;
+      expect(parsed.arch).toBe('linux-arm64');
+      expect(parsed.rollbackVersion).toBe('0.5.0-rc.16');
     });
   });
 });

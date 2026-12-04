@@ -254,4 +254,50 @@ describe('RemoteProvisioner (mTLS + multi-arch)', () => {
     setTimeout(() => p.cancel(), 500);
     await expect(p.run()).rejects.toThrow(/cancelled|did not become ready/);
   }, 10_000);
+
+  // Sprint 28 — the extract step must drop the versioned top-level dir and
+  // atomically swap `current` to point at it.
+  it('installs the versioned dir + current symlink shape (Sprint 28)', async () => {
+    const calls = makeRunner({
+      'uname -m': probeStdout('aarch64'),
+      'test -f': 'no',
+      'is-active switchboard-daemon': 'active',
+      'journalctl': 'Daemon ready.',
+    });
+    const { p } = makeProvisioner();
+    await p.run();
+    const extractCmd = calls
+      .map((c) => c.args[c.args.length - 1])
+      .find((s) => /tar -xzf/.test(s));
+    expect(extractCmd).toBeDefined();
+    expect(extractCmd).toContain('switchboard-daemon-0.5.0-rc.13-linux-arm64');
+    expect(extractCmd).toContain('ln -sfn switchboard-daemon-0.5.0-rc.13-linux-arm64');
+    expect(extractCmd).toContain('mv -Tf');
+    expect(extractCmd).toContain('/current');
+  });
+
+  // Sprint 28 — the systemd unit must use Restart=always, point at the
+  // `current` symlink, and include the watchdog ExecStartPre/ExecStopPost
+  // hooks with the `-` prefix so a bad watchdog can't block boot.
+  it('writes a unit file with Restart=always + current symlink + watchdog hooks', async () => {
+    const calls = makeRunner({
+      'uname -m': probeStdout('x86_64'),
+      'test -f': 'no',
+      'is-active switchboard-daemon': 'active',
+      'journalctl': 'Daemon ready.',
+    });
+    const { p } = makeProvisioner();
+    await p.run();
+    const unitInstall = calls
+      .map((c) => c.args[c.args.length - 1])
+      .find((s) => /switchboard-daemon\.service/.test(s) && /\[Service\]/.test(s));
+    expect(unitInstall).toBeDefined();
+    expect(unitInstall).toContain('ExecStart=/home/ubuntu/.local/share/switchboard/current/bin/node');
+    expect(unitInstall).toContain('/current/dist/daemon/daemon/daemon.js');
+    expect(unitInstall).toContain('ExecStartPre=-/home/ubuntu/.local/share/switchboard/current/bin/switchboard-daemon-watchdog.sh pre-start');
+    expect(unitInstall).toContain('ExecStopPost=-/home/ubuntu/.local/share/switchboard/current/bin/switchboard-daemon-watchdog.sh post-stop');
+    expect(unitInstall).toContain('Restart=always');
+    expect(unitInstall).toContain('RestartSec=2');
+    expect(unitInstall).not.toContain('Restart=on-failure');
+  });
 });

@@ -96,6 +96,12 @@ export function renderUnitFile(params: InstallParams): string {
   if (electronAsNode) envLines.push('Environment=ELECTRON_RUN_AS_NODE=1');
   if (dataDir) envLines.push(`Environment=SWITCHBOARD_HOME=${dataDir}`);
 
+  // Sprint 28: use Restart=always + RestartSec=2 so the daemon can exit
+  // cleanly after staging an update and let systemd restart it from the new
+  // install tree. Local-install layouts shipped by the Electron client don't
+  // use the `current` symlink shape (the daemon.js ships inside the app),
+  // so we skip the watchdog ExecStartPre/ExecStopPost hooks here — those are
+  // only meaningful when the install tree is tarball-provisioned.
   return [
     '[Unit]',
     'Description=Switchboard daemon',
@@ -104,7 +110,7 @@ export function renderUnitFile(params: InstallParams): string {
     '[Service]',
     'Type=simple',
     `ExecStart=${execBinary} ${daemonScript}`,
-    'Restart=on-failure',
+    'Restart=always',
     'RestartSec=2',
     ...envLines,
     '',
