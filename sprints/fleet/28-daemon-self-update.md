@@ -49,10 +49,20 @@ export interface DaemonUpdateMessage extends BaseMessage {
 
 export type DaemonUpdateResponse =
   | { type: 'daemon:update-staged'; version: string }
-  | { type: 'daemon:update-rejected'; reason: string };
+  | {
+      type: 'daemon:update-rejected';
+      reason:
+        | 'checksum-mismatch'
+        | 'wrong-arch'
+        | 'malformed-tree'
+        | 'same-version'
+        | 'update-in-progress'
+        | 'io-error';
+      detail?: string;
+    };
 ```
 
-Rationale: base64 keeps the protocol JSON-only (ws's current serializer). Tarballs are ~35MB; base64 inflates to ~47MB per frame. `ws` supports this natively; LAN upload is sub-second.
+Rationale: base64 keeps the protocol JSON-only (ws's current serializer). Tarballs are ~35MB; base64 inflates to ~47MB per frame. Both daemon and client `ws` are configured with `maxPayload: 128 * 1024 * 1024` to guarantee delivery regardless of bundled ws version defaults. LAN upload is sub-second.
 
 ### Extended `auth:ok`
 
@@ -100,18 +110,21 @@ Changes:
 
 ## Daemon-side update flow
 
+0. **Acquire update lock.** `open('~/.switchboard/updates/.lock', O_WRONLY | O_CREAT | O_EXCL)` holding the current pid. If the open fails with `EEXIST`, respond `daemon:update-rejected { reason: 'update-in-progress' }`. The lockfile is released in a `finally` on every exit path below. On daemon startup, a stale lockfile whose pid is not alive is deleted.
 1. Receive `daemon:update { tarball, sha256, targetVersion, targetArch }` on the authenticated WSS.
-2. Reject if `targetArch !== process.arch`-derived label. (Can't execute a wrong-arch binary.)
-3. Decode base64. Verify SHA256 matches `sha256`. Mismatch → `daemon:update-rejected { reason: 'checksum-mismatch' }`.
-4. Extract into `~/.switchboard/updates/switchboard-daemon-<targetVersion>-<targetArch>/` (scratch area, not install tree yet).
-5. Validate the extracted tree:
+2. Reject if `targetVersion === currentVersion` → `daemon:update-rejected { reason: 'same-version' }`. Prevents an accidental self-update loop with no behavior change.
+3. Reject if `targetArch !== process.arch`-derived label → `daemon:update-rejected { reason: 'wrong-arch' }`. Can't execute a wrong-arch binary.
+4. Decode base64. Verify SHA256 matches `sha256`. Mismatch → `daemon:update-rejected { reason: 'checksum-mismatch' }`.
+5. Extract into `~/.switchboard/updates/switchboard-daemon-<targetVersion>-<targetArch>/` (scratch area, not install tree yet).
+6. Validate the extracted tree:
    - `bin/node` exists and is executable
    - `dist/daemon/daemon/daemon.js` exists
    - `node_modules/ws/`, `node_modules/node-pty/build/Release/pty.node` exist
    - `file bin/node` and `file node_modules/node-pty/build/Release/pty.node` ARCH magic matches `targetArch`
-6. Move the validated tree into `~/.local/share/switchboard/switchboard-daemon-<targetVersion>-<targetArch>/`.
-7. Call `migrateInstallLayout()` if needed (first-time migration from unversioned install).
-8. Write `~/.switchboard/update-marker.json`:
+   - `bin/switchboard-daemon-watchdog.sh` exists and is executable
+7. Move the validated tree into `~/.local/share/switchboard/switchboard-daemon-<targetVersion>-<targetArch>/`.
+8. Call `migrateInstallLayout()` if needed (first-time migration from unversioned install).
+9. Write `~/.switchboard/update-marker.json`:
    ```json
    {
      "incoming": "0.5.0-rc.16",
@@ -122,14 +135,24 @@ Changes:
      "attempts": 0
    }
    ```
-9. Atomic symlink swap:
-   ```
-   ln -sfn switchboard-daemon-<targetVersion>-<targetArch> current.new
-   mv -Tf current.new current
-   ```
-10. Send `daemon:update-staged { version: targetVersion }`.
-11. Request a systemd restart via `systemctl --user restart switchboard-daemon`. This is safe from within the service — `systemd --user` runs the restart after the daemon exits.
-12. Exit cleanly.
+10. Atomic symlink swap:
+    ```
+    ln -sfn switchboard-daemon-<targetVersion>-<targetArch> current.new
+    mv -Tf current.new current
+    ```
+11. Send `daemon:update-staged { version: targetVersion }`.
+12. Release the update lock and exit cleanly. **Systemd restarts the daemon via `Restart=always` in the unit** — the daemon never shells out to `systemctl` from inside its own service. All three install paths (`remote-provisioner.ts`, `install-daemon-for-user.sh`, `systemd-installer.ts`) emit a unit with `Restart=always` and `RestartSec=2`.
+
+## Boot-time verification + retention
+
+On every daemon startup, before accepting connections:
+
+1. Read `~/.switchboard/update-marker.json` if present.
+2. If marker has no `status` field, this is a post-update boot:
+   - Load the marker into memory; cache `rollbackVersion = marker.incoming` as *not yet applicable*.
+   - Start a 60-second timer. At T+60s, if the process is still alive and `markerInMemory.status === undefined`, rewrite the marker as `{ ...marker, status: "verified", verifiedAt: <ISO> }` and run **retention**: remove every `switchboard-daemon-<v>-<arch>/` directory except `current`'s target and the directly-previous one (`marker.previousDir`). Delete `~/.switchboard/updates/` scratch contents.
+3. If marker has `status === "reverted"`, the watchdog just rolled us back. Cache `rollbackVersion = marker.incoming` and surface it in every `auth:ok` for the lifetime of this process. Keep the marker on disk so operators can see the rollback until the next successful update clears it.
+4. If marker has `status === "verified"` and daemon version matches `marker.incoming`, the marker is spent; leave it in place (it does no harm) or clear it on next update start.
 
 ## Watchdog / rollback
 
@@ -137,23 +160,24 @@ A shipped-with-the-tarball shell script, `scripts/switchboard-daemon-watchdog.sh
 
 ```
 [Service]
-ExecStartPre=%h/.local/share/switchboard/current/bin/switchboard-daemon-watchdog.sh pre-start
-ExecStopPost=%h/.local/share/switchboard/current/bin/switchboard-daemon-watchdog.sh post-stop
+Restart=always
+RestartSec=2
+ExecStartPre=-%h/.local/share/switchboard/current/bin/switchboard-daemon-watchdog.sh pre-start
+ExecStopPost=-%h/.local/share/switchboard/current/bin/switchboard-daemon-watchdog.sh post-stop
 ```
+
+**Defensive execution.** Both lines are prefixed with `-` so a non-zero exit from the watchdog never prevents the daemon from starting or stops systemd restart cycles. The watchdog script itself runs with `set +e` and `trap 'exit 0' ERR` so that any internal failure is swallowed; the worst-case outcome is a missed `attempts` bump, not a stuck unit. Even so, the attempts write is the first I/O the script does on a bad marker, maximizing the chance it lands.
 
 ### Behavior
 
 - **`pre-start`**: read `update-marker.json`.
-  - No marker → no update in flight; exit 0.
-  - Marker present, `status` field absent: this is the first start after an update. Increment `attempts`. Exit 0 so the daemon can try to start.
-  - Marker present, `attempts >= 2`: the daemon has failed twice. Revert:
+  - No marker, or marker has `status` set → no update in flight; exit 0.
+  - Marker present, `status` field absent, `attempts >= 2`: the daemon has failed twice. Revert:
     1. `ln -sfn <previousDir> current.new && mv -Tf current.new current`
     2. Rewrite marker with `{ status: "reverted", revertedAt }`.
     3. Exit 0 — systemd then starts the daemon from the reverted `current`.
-- **`post-stop`**: read `update-marker.json`.
-  - No marker → nothing to do.
-  - Marker + daemon exited cleanly (service result SUCCESS) within 10s of its last pre-start → write `{ status: "verified" }` and clear the active fields.
-  - Marker + daemon exited with an error → leave attempts intact so the next `pre-start` increments and potentially reverts.
+  - Marker present, `status` absent, `attempts < 2`: increment `attempts`, exit 0 so the daemon can try to start. The daemon's own 60-second verification timer (see "Boot-time verification") promotes the marker to `status: "verified"` once boot is confirmed.
+- **`post-stop`**: read `update-marker.json` and log the service result to the journal for forensics. No state changes — verification is the daemon's job (self-attested on timer), not post-stop's. This keeps post-stop free of the "exit within 10s" footgun on long-running daemons.
 
 ### `auth:ok` surfacing
 
@@ -181,7 +205,7 @@ Resolution of `availableVersion`:
   - Preferences → Daemons → daemon row → "Update daemon" button (visible when `availableVersion` is set).
   - Right-click on a session tab → `Daemon` submenu → `Update to <version>…` (same entry).
   - Right-click on a group header → `Daemon` submenu → `Update to <version>…`.
-- Confirmation dialog shows: current version, target version, arch, source asset URL, size. Operator must click Confirm.
+- Confirmation dialog shows: current version, target version, arch, source asset URL, size, **and the count of running sessions on this daemon that will be closed when the daemon restarts** (sourced from `DaemonConnection.sessions.length`). Dialog text: *"Updating will restart switchboard-daemon on <daemon> and close N running sessions."* Operator must click Confirm.
 - Client fetches the asset via `fetch(downloadUrl)` (streams to a Blob/ArrayBuffer), computes SHA256 locally, compares against the asset's `digest` field (when GitHub provides one — shipped on all releases since GitHub introduced the field; falls back to computing from the downloaded bytes when absent).
 - Client sends `daemon:update { tarball: base64, sha256, targetVersion, targetArch }`.
 - Progress bar in the dialog (upload bytes vs total).
@@ -213,14 +237,18 @@ The group-header context menu is new — today group headers have only a collaps
 # Scope
 
 ### Daemon
-- `src/daemon/updater.ts` (new) — the whole staging + validation + swap + restart flow.
-- `src/daemon/daemon.ts` — handle `daemon:update`, read `update-marker.json` on startup, surface `arch` + `rollbackVersion` in `auth:ok`.
+- `src/daemon/updater.ts` (new) — the whole staging + validation + swap flow plus the `O_EXCL` update lock.
+- `src/daemon/daemon.ts` — handle `daemon:update`, read `update-marker.json` on startup, run the 60-second verification timer + retention prune, surface `arch` + `rollbackVersion` in `auth:ok`.
+- `src/daemon/transport.ts` (or wherever the ws server is constructed) — set `maxPayload: 128 * 1024 * 1024`.
 - `src/shared/protocol.ts` — new message types + extended `auth:ok`.
 
+### Client transport
+- `src/main/connection-manager.ts` — configure the ws client with `maxPayload: 128 * 1024 * 1024` so the staging response/echo cannot be rejected on size.
+
 ### Install
-- `scripts/build-daemon-tarball.sh` — versioned top-level dir.
-- `scripts/switchboard-daemon-watchdog.sh` — new.
-- `src/main/remote-provisioner.ts`, `scripts/install-daemon-for-user.sh`, `src/main/systemd-installer.ts` — emit the new `ExecStart` form (symlink path) + `ExecStartPre`/`ExecStopPost` hooks for the watchdog.
+- `scripts/build-daemon-tarball.sh` — versioned top-level dir; ship `switchboard-daemon-watchdog.sh` inside `bin/`.
+- `scripts/switchboard-daemon-watchdog.sh` — new; `set +e`, `trap 'exit 0' ERR`, pre-start / post-stop subcommands.
+- `src/main/remote-provisioner.ts`, `scripts/install-daemon-for-user.sh`, `src/main/systemd-installer.ts` — emit the new `ExecStart` form (symlink path) + `Restart=always`, `RestartSec=2`, `ExecStartPre=-`/`ExecStopPost=-` hooks for the watchdog.
 
 ### Client
 - `src/main/connection-manager.ts` — resolve `availableVersion` per daemon; new state fields; `updateDaemon(daemonId, release)` method.
@@ -255,11 +283,17 @@ The group-header context menu is new — today group headers have only a collaps
   - Happy path: valid tarball + matching SHA → extracts, validates, swaps symlink, writes marker, exits cleanly.
   - Reject on checksum mismatch.
   - Reject on wrong arch.
-  - Reject on malformed tree (missing `bin/node`, missing `pty.node`, wrong `file` magic).
+  - Reject on `targetVersion === currentVersion` (same-version no-op).
+  - Reject when the `O_EXCL` update lock is already held (`update-in-progress`).
+  - Reject on malformed tree (missing `bin/node`, missing `pty.node`, wrong `file` magic, missing watchdog script).
   - Install-tree migration: if `current` symlink absent and unversioned `switchboard-daemon/` exists, it's moved into a versioned dir first.
+  - Lock is released on every exit path including rejection and thrown errors.
+  - Stale lockfile (pid not alive) is cleared on daemon startup.
 - `tests/daemon/daemon.test.ts`:
   - `auth:ok` reports `arch` and optional `rollbackVersion` from the marker.
   - `daemon:update` is routed to the updater.
+  - 60-second verification timer: given an unverified marker on startup, writes `status: "verified"` + runs retention after the timer fires.
+  - Retention: keeps only `current`'s target and `marker.previousDir`; deletes older versioned dirs.
 
 ### Protocol
 
@@ -271,7 +305,9 @@ The group-header context menu is new — today group headers have only a collaps
   - No marker → `pre-start` and `post-stop` are no-ops.
   - Marker + first `pre-start` increments `attempts` from 0 to 1.
   - Marker + two failed `pre-start`s → symlink reverts, marker set to `{ status: "reverted" }`.
-  - Marker + successful boot (`post-stop` with SUCCESS code within window) → marker set to `{ status: "verified" }`.
+  - Marker with `status` already set → `pre-start` is a no-op (no double-increment after verification).
+  - `post-stop` never mutates marker state; only logs. (Verification is the daemon's job via self-timer.)
+  - Script exits 0 on all internal failures (`trap 'exit 0' ERR`); corrupt marker JSON does not block boot.
 
 ### Client
 
@@ -308,4 +344,7 @@ Class B events, each with a commit SHA link:
 - **Trust model for daemon self-update:** trust mTLS alone in v1, no tarball signing. Signed tarballs tracked as the v6 follow-up on BACKLOG.
 - **Install-tree reshape:** `switchboard-daemon-<version>-<arch>/` + `current` symlink. Changes install shape for every future deployment; one-time in-place migration for existing hosts.
 - **Protocol addition:** `daemon:update`, `daemon:update-staged`, `daemon:update-rejected`, plus extended `auth:ok`. Forward-compat posture (old clients/daemons degrade gracefully).
-- **Base64 for in-band tarball:** keeps ws's JSON serialization; alternative was a parallel binary frame path. Chose base64 for simplicity; 47MB/frame is fine on LAN mTLS.
+- **Base64 for in-band tarball:** keeps ws's JSON serialization; alternative was a parallel binary frame path. Chose base64 for simplicity; 47MB/frame is fine on LAN mTLS. Both ends set `maxPayload: 128 * 1024 * 1024` to guarantee delivery.
+- **Boot verification mechanism:** daemon self-attests via a 60-second startup timer, not via systemd `post-stop` inferences. Watchdog remains the attempts counter + rollback actor. Rationale: a healthy daemon runs for days, so `post-stop`-based "success within 10s" is wrong for our shape.
+- **Restart mechanism:** `Restart=always` + `RestartSec=2` on the unit, plus a clean `exit(0)` from the daemon after staging. Avoids an in-service `systemctl` shell-out racing systemd's own state machine.
+- **Retention policy:** keep `current`'s target plus the directly-previous versioned dir; prune older ones after `status: "verified"` is written. Prevents install-tree growth over N updates.
