@@ -8,7 +8,7 @@ Switchboard is a Slack-style multi-session terminal manager built for developers
 - **Planned, in order:**
   - **Sprint 27 — Reorderable session groups + reusable GitHub Releases client.** Client-only. Lands first; a prerequisite for Sprint 28's "update available" UX. File: `sprints/fleet/27-reorder-and-releases-client.md`.
   - **Sprint 28 — Daemon self-update over mTLS WSS.** Keystone of the "eliminate SSH from lab ops" goal. Consumes Sprint 27's Releases client. File: `sprints/fleet/28-daemon-self-update.md`.
-  - **Sprint 29 — Client self-update (AppImage).** Planned for after Sprint 28; not yet drafted. Tracked on BACKLOG under v6.
+  - **Sprint 29 — Client self-update (AppImage).** DIY swap-on-relaunch using Sprint 27's Releases client and Sprint 28's version-state surfacing pattern. File: `sprints/fleet/29-client-self-update.md`.
 
 ## Recent Completions
 - Sprint 21 plan (v6 Fleet Sprint 1): `sprints/fleet/21-remote-daemon-provisioning.md` drafted, `BACKLOG.md` v6 row 1 linked to Issue #47. PR #48 merged — 2026-07-31.
