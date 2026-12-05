@@ -30,7 +30,7 @@ Register the IPC handlers that bridge renderer requests to the daemon-client lay
 - Tray and window events (`tray-spec.md`, `main-spec.md`).
 
 # Inputs
-- `registerIpcHandlers(connectionManager: ConnectionManager, localDaemon?: LocalDaemon): void`.
+- `registerIpcHandlers(connectionManager: ConnectionManager, localDaemon?: LocalDaemon, releasesClient?: GithubReleasesClient, clientUpdater?: ClientUpdater): void`.
 - A `PreferencesStore` is created internally (default file path).
 - IPC messages from the renderer (validated per channel).
 
@@ -71,6 +71,15 @@ Register the IPC handlers that bridge renderer requests to the daemon-client lay
 | `localService:uninstall` | — | `ServiceStatus` | Linux-only; `systemd.uninstall()` |
 | `localService:start` / `localService:stop` / `localService:restart` | — | `ServiceStatus` | systemctl --user control |
 | `dialog:open-file` | `{ filters? }` | path \| null | Opens a file picker on the focused window |
+| `daemon:update-states` | — | `DaemonUpdateState[]` | Sprint 28; `connectionManager.getUpdateStates()` |
+| `daemon:update-trigger` | `{ daemonId, tag? }` | `string` | Sprint 28; resolves release then `connectionManager.updateDaemon()` |
+| `github:releases:latest` / `list-since` / `by-tag` | release coords | `ReleaseInfo` | Sprint 27 |
+| `client:current-version` | — | `string` | Sprint 29; `clientUpdater.getCurrentVersion()` |
+| `client:is-self-updateable` | — | `boolean` | Sprint 29; returns false when no `ClientUpdater` is wired |
+| `client:available-update` | — | `ClientAvailableUpdate \| null` | Sprint 29; cached snapshot or on-demand `resolveAvailable()` |
+| `client:pending-status` | — | `{ status, targetVersion, previousVersion } \| null` | Sprint 29; marker shape |
+| `client:trigger-update` | `{ tag? }` | void | Sprint 29; `clientUpdater.triggerUpdate(tag?)` — swap + relaunch |
+| `client:cancel-pending` | — | void | Sprint 29; `clientUpdater.cancelPending()` (no-op after swap-completed) |
 
 ## IPC Channels — Renderer → Main (send/on)
 | Channel | Args | Side Effects |
@@ -78,7 +87,7 @@ Register the IPC handlers that bridge renderer requests to the daemon-client lay
 | `pty:input` | `{ sessionId, data }` | `connectionManager.input`; silently drops invalid args |
 
 ## Main → Renderer events (reference)
-Broadcast to renderer windows. These originate in `connection-manager` (daemon events), `main` (window/tray), and these handlers (`preferences:changed`): `pty:data`, `pty:exit`, `session:status-changed`, `session:renamed`, `daemon:session-created`, `session:queue-updated`, `session:queue-rejected`, `session:queue-sync`, `daemon:status-changed`, `daemon:connected`, `daemon:auth-failed`, `daemon:pair-challenge`, `daemon:pair-success`, `daemon:pair-failed`, `preferences:changed`, `shortcut:cycle-tab`, `tray:focus-attention`.
+Broadcast to renderer windows. These originate in `connection-manager` (daemon events), `main` (window/tray), and these handlers (`preferences:changed`): `pty:data`, `pty:exit`, `session:status-changed`, `session:renamed`, `daemon:session-created`, `session:queue-updated`, `session:queue-rejected`, `session:queue-sync`, `daemon:status-changed`, `daemon:connected`, `daemon:auth-failed`, `daemon:pair-challenge`, `daemon:pair-success`, `daemon:pair-failed`, `daemon:update-state` (Sprint 28), `client:available-changed` (Sprint 29), `preferences:changed`, `shortcut:cycle-tab`, `tray:focus-attention`.
 
 # Edge Cases / Fault Handling
 - `handle` handlers MUST validate arguments and throw on invalid input (surfaced to the renderer as a rejected invoke).

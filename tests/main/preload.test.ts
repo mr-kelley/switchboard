@@ -58,4 +58,17 @@ describe('preload script', () => {
     expect(typeof daemon!.onUpdateState).toBe('function');
     expect(typeof daemon!.triggerUpdate).toBe('function');
   });
+
+  it('exposes client.currentVersion / isSelfUpdateable / availableUpdate / onAvailableChanged / triggerUpdate / cancelPending / pendingStatus (Sprint 29)', async () => {
+    await import('../../src/main/preload');
+    const client = (exposedApi as { client?: Record<string, unknown> }).client;
+    expect(client).toBeDefined();
+    expect(typeof client!.currentVersion).toBe('function');
+    expect(typeof client!.isSelfUpdateable).toBe('function');
+    expect(typeof client!.availableUpdate).toBe('function');
+    expect(typeof client!.onAvailableChanged).toBe('function');
+    expect(typeof client!.triggerUpdate).toBe('function');
+    expect(typeof client!.cancelPending).toBe('function');
+    expect(typeof client!.pendingStatus).toBe('function');
+  });
 });

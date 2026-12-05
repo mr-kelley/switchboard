@@ -49,6 +49,7 @@
 | SSH Client | `specs/src/main/ssh-client-spec.md` | active |
 | Remote Provisioner | `specs/src/main/remote-provisioner-spec.md` | active |
 | GitHub Releases Client | `specs/src/main/github-releases-client-spec.md` | active |
+| Client Updater | `specs/src/main/client-updater-spec.md` | active |
 | Remote Provisioning Modal | `specs/src/renderer/components/RemoteProvisioningModal-spec.md` | active |
 | Shared Types | `specs/src/shared/types-spec.md` | active |
 | Preferences Store | `specs/src/main/preferences-store-spec.md` | active |
@@ -64,3 +65,4 @@
 | Spec | Path | Status |
 |------|------|--------|
 | Switchboard Daemon Watchdog | `specs/scripts/switchboard-daemon-watchdog-spec.md` | active |
+| Switchboard AppImage Revert | `specs/scripts/switchboard-appimage-revert-spec.md` | active |
