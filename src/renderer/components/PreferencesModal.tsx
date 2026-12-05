@@ -228,6 +228,157 @@ function DesktopIntegrationSection({ uiColors, labelStyle }: {
   );
 }
 
+function AboutSection({ uiColors, labelStyle }: {
+  uiColors: Record<string, string>;
+  labelStyle: React.CSSProperties;
+}): React.ReactElement {
+  const [currentVersion, setCurrentVersion] = useState('');
+  const [selfUpdateable, setSelfUpdateable] = useState(false);
+  const [available, setAvailable] = useState<import('../../shared/types').ClientAvailableUpdate | null>(null);
+  const [pending, setPending] = useState<{ status: string; targetVersion: string; previousVersion: string } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [triggering, setTriggering] = useState(false);
+  const [error, setError] = useState('');
+
+  const refresh = useCallback(async () => {
+    const api = window.switchboard?.client;
+    if (!api) return;
+    try {
+      const [v, su, av, pe] = await Promise.all([
+        api.currentVersion(),
+        api.isSelfUpdateable(),
+        api.availableUpdate(),
+        api.pendingStatus(),
+      ]);
+      setCurrentVersion(v);
+      setSelfUpdateable(su);
+      setAvailable(av);
+      setPending(pe);
+    } catch {
+      /* defensive */
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const api = window.switchboard?.client;
+    if (!api || typeof api.onAvailableChanged !== 'function') return;
+    const unsubscribe = api.onAvailableChanged((u) => setAvailable(u));
+    return () => unsubscribe();
+  }, [refresh]);
+
+  const handleCheck = async () => {
+    setChecking(true);
+    setError('');
+    try {
+      await refresh();
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const handleUpdate = async () => {
+    if (!available) return;
+    const sizeMB = (available.assetSize / (1024 * 1024)).toFixed(1);
+    if (!window.confirm(
+      `Switchboard will download ${available.assetName} (${sizeMB} MB) and restart into ${available.version}.\n\n` +
+      `Running remote sessions will stay running; local sessions on the Switchboard client will be interrupted while the client restarts.\n\n` +
+      `Continue?`
+    )) return;
+    setTriggering(true);
+    setError('');
+    try {
+      await window.switchboard.client.triggerUpdate();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setTriggering(false);
+    }
+  };
+
+  const btn: React.CSSProperties = {
+    padding: '4px 12px', fontSize: 12, backgroundColor: 'transparent',
+    border: `1px solid ${uiColors.inputBorder}`, borderRadius: 3,
+    color: uiColors.appText, cursor: 'pointer',
+  };
+  const primaryBtn: React.CSSProperties = {
+    ...btn,
+    backgroundColor: uiColors.buttonPrimaryBg,
+    color: uiColors.buttonPrimaryText,
+    border: 'none',
+  };
+
+  return (
+    <div>
+      <div style={{ marginBottom: 20 }}>
+        <label style={labelStyle}>Version</label>
+        <div style={{ fontSize: 13, color: uiColors.appText }} data-testid="about-current-version">
+          Switchboard {currentVersion || '(unknown)'}
+        </div>
+      </div>
+
+      {pending?.status === 'reverted' && (
+        <div
+          data-testid="about-reverted-banner"
+          style={{
+            marginBottom: 20,
+            padding: '8px 10px',
+            backgroundColor: uiColors.inputBg,
+            border: `1px solid #f59e0b`,
+            borderRadius: 4,
+            fontSize: 12,
+            color: uiColors.appText,
+          }}
+        >
+          Switchboard reverted from {pending.targetVersion} after the new version failed to launch.
+          Check the logs for details; the previous version is running again.
+        </div>
+      )}
+
+      {!selfUpdateable ? (
+        <div style={{ marginBottom: 20, fontSize: 12, color: uiColors.appTextMuted }} data-testid="about-not-selfupdateable">
+          Switchboard can't update itself from this install location. To enable automatic updates, run the AppImage from a user-writable path
+          (for example, <code>~/Applications/Switchboard.AppImage</code>).
+        </div>
+      ) : (
+        <div style={{ marginBottom: 20 }}>
+          <label style={labelStyle}>Updates</label>
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 8,
+            padding: '6px 8px', backgroundColor: uiColors.inputBg, borderRadius: 4,
+          }}>
+            <span style={{ flex: 1, fontSize: 13, color: uiColors.appText }} data-testid="about-update-status">
+              {available
+                ? `Update available: ${available.version}`
+                : 'You are on the latest version.'}
+            </span>
+            <button
+              data-testid="about-check-button"
+              onClick={handleCheck}
+              disabled={checking || triggering}
+              style={{ ...btn, opacity: checking ? 0.6 : 1 }}
+            >
+              {checking ? 'Checking…' : 'Check now'}
+            </button>
+            {available && (
+              <button
+                data-testid="about-update-button"
+                onClick={handleUpdate}
+                disabled={triggering}
+                style={{ ...primaryBtn, opacity: triggering ? 0.6 : 1 }}
+              >
+                {triggering ? 'Updating…' : `Update to ${available.version}…`}
+              </button>
+            )}
+          </div>
+          {error && (
+            <div style={{ color: uiColors.errorText, fontSize: 12, marginTop: 6 }}>{error}</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DaemonSection({ uiColors, inputStyle, labelStyle }: {
   uiColors: Record<string, string>;
   inputStyle: React.CSSProperties;
@@ -424,7 +575,7 @@ interface PreferencesModalProps {
   onClose: () => void;
 }
 
-type Section = 'theme' | 'font' | 'backgrounds' | 'shortcuts' | 'terminal' | 'daemons';
+type Section = 'theme' | 'font' | 'backgrounds' | 'shortcuts' | 'terminal' | 'daemons' | 'about';
 
 export default function PreferencesModal({ isOpen, onClose }: PreferencesModalProps): React.ReactElement | null {
   const { prefs, updatePrefs, resetPrefs } = usePreferences();
@@ -440,6 +591,7 @@ export default function PreferencesModal({ isOpen, onClose }: PreferencesModalPr
     { key: 'shortcuts', label: 'Shortcuts' },
     { key: 'terminal', label: 'Terminal' },
     { key: 'daemons', label: 'Daemons' },
+    { key: 'about', label: 'About' },
   ];
 
   const inputStyle: React.CSSProperties = {
@@ -783,6 +935,10 @@ export default function PreferencesModal({ isOpen, onClose }: PreferencesModalPr
 
             {activeSection === 'daemons' && (
               <DaemonSection uiColors={uiColors} inputStyle={inputStyle} labelStyle={labelStyle} />
+            )}
+
+            {activeSection === 'about' && (
+              <AboutSection uiColors={uiColors} labelStyle={labelStyle} />
             )}
           </div>
         </div>

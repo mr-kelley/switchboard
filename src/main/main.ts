@@ -19,6 +19,7 @@ import { createTray, type TrayHandle } from './tray';
 import { APP_ICON } from './app-icon';
 import * as desktopInstall from './desktop-install';
 import { createGithubReleasesClient, type GithubReleasesClient } from './github-releases-client';
+import { ClientUpdater } from './client-updater';
 import * as fs from 'fs';
 
 let mainWindow: BrowserWindow | null = null;
@@ -27,6 +28,7 @@ let isQuitting = false;
 const prefsStore = new PreferencesStore();
 const connectionManager = new ConnectionManager(prefsStore);
 const localDaemon = new LocalDaemon();
+const clientUpdater = new ClientUpdater();
 
 const isDev = !app.isPackaged;
 
@@ -95,6 +97,16 @@ function showMainWindow(): void {
 }
 
 app.whenReady().then(async () => {
+  // Sprint 29 — resolve any pending client self-update before window creation.
+  // Possible outcomes: swap-completed → marker promoted to 'verified'; pending →
+  // we perform the on-disk swap, relaunch the new AppImage, and quit; reverted
+  // → marker surfaces to the renderer so the Header can show the amber dot.
+  try {
+    clientUpdater.applyPendingUpdate();
+  } catch (err) {
+    console.warn('[client-updater] applyPendingUpdate failed:', err instanceof Error ? err.message : err);
+  }
+
   const prefs = prefsStore.load();
   for (const conn of prefs.daemonConnections) {
     if (conn && conn.id && conn.host && conn.port) {
@@ -118,11 +130,15 @@ app.whenReady().then(async () => {
     const pkg = JSON.parse(raw) as { homepage?: string; version?: string };
     releasesClient = createGithubReleasesClient({ packageJson: pkg });
     connectionManager.setReleasesClient(releasesClient);
+    clientUpdater.setReleasesClient(releasesClient);
+    if (clientUpdater.isSelfUpdateable()) {
+      clientUpdater.startPolling();
+    }
   } catch (err) {
     console.warn(`[releases] not wired (${err instanceof Error ? err.message : err}); daemon update indicators disabled`);
   }
 
-  registerIpcHandlers(connectionManager, localDaemon, releasesClient);
+  registerIpcHandlers(connectionManager, localDaemon, releasesClient, clientUpdater);
 
   // Self-install .desktop entry + hicolor icons when running as an AppImage,
   // so GNOME's dock/app-grid can resolve our window's app_id (Wayland has no
@@ -159,6 +175,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  clientUpdater.stopPolling();
   connectionManager.disconnectAll();
   localDaemon.stop();
   tray?.destroy();

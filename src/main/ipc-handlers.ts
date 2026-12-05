@@ -8,6 +8,8 @@ import { RemoteProvisioner, type StepId } from './remote-provisioner';
 import type { RemoteProvisionRequest } from '../shared/types';
 import type { SwitchboardPreferences, NotificationPriority } from '../shared/types';
 import { createGithubReleasesClient, type GithubReleasesClient } from './github-releases-client';
+import type { ClientUpdater, AvailableUpdate } from './client-updater';
+import type { ClientAvailableUpdate } from '../shared/types';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -30,10 +32,23 @@ function broadcast(channel: string, data: unknown): void {
   }
 }
 
+function toClientAvailableUpdate(u: AvailableUpdate | null): ClientAvailableUpdate | null {
+  if (!u) return null;
+  return {
+    version: u.release.version,
+    tag: u.release.tag,
+    publishedAt: u.release.publishedAt,
+    assetName: u.asset.name,
+    assetSize: u.asset.size,
+    assetUrl: u.asset.downloadUrl,
+  };
+}
+
 export function registerIpcHandlers(
   connectionManager: ConnectionManager,
   localDaemon?: LocalDaemon,
   releasesClient?: GithubReleasesClient,
+  clientUpdater?: ClientUpdater,
 ): void {
   const preferencesStore = new PreferencesStore();
   // Lazy construction so an unresolvable owner/repo doesn't crash IPC setup.
@@ -335,6 +350,49 @@ export function registerIpcHandlers(
     const release = args.tag ? await getReleases().releaseByTag(args.tag) : await getReleases().latest();
     return connectionManager.updateDaemon(args.daemonId, release);
   });
+
+  // --- Client self-update (Sprint 29) ---
+
+  ipcMain.handle('client:current-version', () => {
+    return clientUpdater ? clientUpdater.getCurrentVersion() : app.getVersion();
+  });
+
+  ipcMain.handle('client:is-self-updateable', () => {
+    return clientUpdater ? clientUpdater.isSelfUpdateable() : false;
+  });
+
+  ipcMain.handle('client:available-update', async () => {
+    if (!clientUpdater) return null;
+    const cached = clientUpdater.getAvailable();
+    if (cached) return toClientAvailableUpdate(cached);
+    const fresh = await clientUpdater.resolveAvailable();
+    return toClientAvailableUpdate(fresh);
+  });
+
+  ipcMain.handle('client:pending-status', () => {
+    if (!clientUpdater) return null;
+    const marker = clientUpdater.readMarker();
+    if (!marker) return null;
+    return { status: marker.status, targetVersion: marker.targetVersion, previousVersion: marker.previousVersion };
+  });
+
+  ipcMain.handle('client:trigger-update', async (_event, args: { tag?: string }) => {
+    if (!clientUpdater) {
+      throw new Error('Client self-update is not available on this install.');
+    }
+    await clientUpdater.triggerUpdate(args?.tag);
+  });
+
+  ipcMain.handle('client:cancel-pending', async () => {
+    if (!clientUpdater) return;
+    await clientUpdater.cancelPending();
+  });
+
+  if (clientUpdater) {
+    clientUpdater.onAvailableChanged((u) => {
+      broadcast('client:available-changed', toClientAvailableUpdate(u));
+    });
+  }
 
   // --- Dialog ---
 

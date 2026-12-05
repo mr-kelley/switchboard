@@ -272,4 +272,104 @@ describe('IPC Handlers', () => {
       );
     });
   });
+
+  describe('Client self-update (Sprint 29)', () => {
+    let mockClientUpdater: {
+      getCurrentVersion: ReturnType<typeof vi.fn>;
+      isSelfUpdateable: ReturnType<typeof vi.fn>;
+      getAvailable: ReturnType<typeof vi.fn>;
+      resolveAvailable: ReturnType<typeof vi.fn>;
+      readMarker: ReturnType<typeof vi.fn>;
+      triggerUpdate: ReturnType<typeof vi.fn>;
+      cancelPending: ReturnType<typeof vi.fn>;
+      onAvailableChanged: ReturnType<typeof vi.fn>;
+    };
+
+    beforeEach(() => {
+      handlers.clear();
+      mockClientUpdater = {
+        getCurrentVersion: vi.fn().mockReturnValue('0.5.0-rc.15'),
+        isSelfUpdateable: vi.fn().mockReturnValue(true),
+        getAvailable: vi.fn().mockReturnValue(null),
+        resolveAvailable: vi.fn().mockResolvedValue(null),
+        readMarker: vi.fn().mockReturnValue(null),
+        triggerUpdate: vi.fn().mockResolvedValue(undefined),
+        cancelPending: vi.fn().mockResolvedValue(undefined),
+        onAvailableChanged: vi.fn(),
+      };
+      registerIpcHandlers(mockConnectionManager, undefined, undefined, mockClientUpdater as any);
+    });
+
+    it('client:current-version returns the updater value', async () => {
+      const v = await handlers.get('client:current-version')!({});
+      expect(v).toBe('0.5.0-rc.15');
+    });
+
+    it('client:is-self-updateable routes to the updater', async () => {
+      const r = await handlers.get('client:is-self-updateable')!({});
+      expect(r).toBe(true);
+      expect(mockClientUpdater.isSelfUpdateable).toHaveBeenCalled();
+    });
+
+    it('client:available-update returns the cached value when set', async () => {
+      mockClientUpdater.getAvailable.mockReturnValue({
+        release: { tag: 'v0.5.0-rc.16', version: '0.5.0-rc.16', publishedAt: '2026-12-05', assets: [] },
+        asset: { name: 'Switchboard-0.5.0-rc.16.AppImage', size: 123, contentType: '', downloadUrl: 'https://x' },
+      });
+      const r = await handlers.get('client:available-update')!({});
+      expect(r).toEqual({
+        version: '0.5.0-rc.16',
+        tag: 'v0.5.0-rc.16',
+        publishedAt: '2026-12-05',
+        assetName: 'Switchboard-0.5.0-rc.16.AppImage',
+        assetSize: 123,
+        assetUrl: 'https://x',
+      });
+      expect(mockClientUpdater.resolveAvailable).not.toHaveBeenCalled();
+    });
+
+    it('client:available-update falls back to resolveAvailable when nothing cached', async () => {
+      mockClientUpdater.getAvailable.mockReturnValue(null);
+      mockClientUpdater.resolveAvailable.mockResolvedValue({
+        release: { tag: 'v0.5.0-rc.16', version: '0.5.0-rc.16', publishedAt: '2026-12-05', assets: [] },
+        asset: { name: 'Switchboard-0.5.0-rc.16.AppImage', size: 123, contentType: '', downloadUrl: 'https://x' },
+      });
+      const r = await handlers.get('client:available-update')!({});
+      expect(mockClientUpdater.resolveAvailable).toHaveBeenCalled();
+      expect(r?.version).toBe('0.5.0-rc.16');
+    });
+
+    it('client:pending-status surfaces marker shape', async () => {
+      mockClientUpdater.readMarker.mockReturnValue({
+        status: 'reverted',
+        targetVersion: '0.5.0-rc.16',
+        previousVersion: '0.5.0-rc.15',
+        previousAppImagePath: '/tmp/x',
+        stagedAt: '2026-12-05',
+      });
+      const r = await handlers.get('client:pending-status')!({});
+      expect(r).toEqual({ status: 'reverted', targetVersion: '0.5.0-rc.16', previousVersion: '0.5.0-rc.15' });
+    });
+
+    it('client:trigger-update calls the updater', async () => {
+      await handlers.get('client:trigger-update')!({}, { tag: 'v0.5.0-rc.17' });
+      expect(mockClientUpdater.triggerUpdate).toHaveBeenCalledWith('v0.5.0-rc.17');
+    });
+
+    it('client:cancel-pending calls the updater', async () => {
+      await handlers.get('client:cancel-pending')!({});
+      expect(mockClientUpdater.cancelPending).toHaveBeenCalled();
+    });
+
+    it('subscribes to onAvailableChanged for broadcasts', () => {
+      expect(mockClientUpdater.onAvailableChanged).toHaveBeenCalled();
+    });
+
+    it('returns false for client:is-self-updateable when no clientUpdater is wired', async () => {
+      handlers.clear();
+      registerIpcHandlers(mockConnectionManager);
+      const r = await handlers.get('client:is-self-updateable')!({});
+      expect(r).toBe(false);
+    });
+  });
 });

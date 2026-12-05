@@ -193,7 +193,32 @@ export interface SwitchboardAPI {
     listSince(version: string): Promise<import('./release-types').ReleaseInfo[]>;
     byTag(tag: string): Promise<import('./release-types').ReleaseInfo>;
   };
+  /** Sprint 29 — client self-update (Linux AppImage). */
+  client: {
+    currentVersion(): Promise<string>;
+    isSelfUpdateable(): Promise<boolean>;
+    availableUpdate(): Promise<ClientAvailableUpdate | null>;
+    onAvailableChanged(cb: (u: ClientAvailableUpdate | null) => void): () => void;
+    triggerUpdate(tag?: string): Promise<void>;
+    cancelPending(): Promise<void>;
+    pendingStatus(): Promise<ClientPendingStatus | null>;
+  };
 }
+
+/**
+ * Sprint 29 — the renderer-visible shape of a staged client update.
+ * Pairs with the main-process ClientUpdater.
+ */
+export interface ClientAvailableUpdate {
+  version: string;
+  tag: string;
+  publishedAt: string;
+  assetName: string;
+  assetSize: number;
+  assetUrl: string;
+}
+
+export type ClientPendingStatus = 'pending' | 'swap-completed' | 'verified' | 'reverted' | 'failed';
 
 /**
  * Sprint 28 — per-daemon self-update state surfaced from the main process

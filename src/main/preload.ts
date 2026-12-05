@@ -237,6 +237,32 @@ const api = {
       return ipcRenderer.invoke('github:releases:by-tag', tag);
     },
   },
+  // Sprint 29 — client self-update (Linux AppImage).
+  client: {
+    currentVersion() {
+      return ipcRenderer.invoke('client:current-version');
+    },
+    isSelfUpdateable() {
+      return ipcRenderer.invoke('client:is-self-updateable');
+    },
+    availableUpdate() {
+      return ipcRenderer.invoke('client:available-update');
+    },
+    onAvailableChanged(callback: (update: unknown) => void): () => void {
+      const handler = (_event: Electron.IpcRendererEvent, update: unknown) => callback(update);
+      ipcRenderer.on('client:available-changed', handler);
+      return () => ipcRenderer.removeListener('client:available-changed', handler);
+    },
+    triggerUpdate(tag?: string) {
+      return ipcRenderer.invoke('client:trigger-update', { tag });
+    },
+    cancelPending() {
+      return ipcRenderer.invoke('client:cancel-pending');
+    },
+    pendingStatus() {
+      return ipcRenderer.invoke('client:pending-status');
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld('switchboard', api);

@@ -66,6 +66,11 @@ Define the preload script that bridges the sandboxed renderer with the main proc
 | `daemon.submitCode` | `daemon:submit-code` | r→m | invoke/handle |
 | `daemon.onPairChallenge` / `onPairSuccess` / `onPairFailed` | `daemon:pair-challenge` / `daemon:pair-success` / `daemon:pair-failed` | m→r | on (event) |
 | `daemon.localService.{status,install,uninstall,start,stop,restart}` | `localService:{status,install,uninstall,start,stop,restart}` | r→m | invoke/handle (Sprint 18) |
+| `daemon.updateStates` / `onUpdateState` / `triggerUpdate` | `daemon:update-states` / `daemon:update-state` / `daemon:update-trigger` | mixed | Sprint 28 |
+| `releases.latest` / `listSince` / `byTag` | `github:releases:latest` / `list-since` / `by-tag` | r→m | invoke/handle (Sprint 27) |
+| `client.currentVersion` / `isSelfUpdateable` / `availableUpdate` / `pendingStatus` | `client:current-version` / `is-self-updateable` / `available-update` / `pending-status` | r→m | invoke/handle (Sprint 29) |
+| `client.triggerUpdate` / `cancelPending` | `client:trigger-update` / `cancel-pending` | r→m | invoke/handle (Sprint 29) |
+| `client.onAvailableChanged` | `client:available-changed` | m→r | on (event, Sprint 29) |
 | `preferences.load` / `save` / `reset` | `preferences:load` / `preferences:save` / `preferences:reset` | r→m | invoke/handle |
 | `preferences.onChanged` | `preferences:changed` | m→r | on (event) |
 
