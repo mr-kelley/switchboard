@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { createHash } from 'crypto';
 import { WebSocket } from 'ws';
 import { BrowserWindow } from 'electron';
 import {
@@ -15,6 +16,20 @@ import { notifyIfNeeded, isAppFocused } from './notifications';
 import type { DaemonConnectionConfig, NotificationPriority } from '../shared/types';
 import { LOCALHOST_DAEMON_ID } from './local-daemon';
 import type { PreferencesStore } from './preferences-store';
+import type { AssetInfo, ReleaseInfo } from '../shared/release-types';
+import type { GithubReleasesClient } from './github-releases-client';
+import { compareSemverLike } from './github-releases-client';
+
+/**
+ * Sprint 28: ws client max frame payload. Must match the daemon's
+ * WebSocketServer maxPayload so the daemon:update message (~47MB of base64
+ * for a ~35MB tarball) rounds-trips in a single frame. See
+ * sprints/fleet/28-daemon-self-update.md.
+ */
+const WS_MAX_PAYLOAD = 128 * 1024 * 1024;
+
+/** Sprint 28: how often to re-poll GitHub Releases for newer daemon versions. */
+const AVAILABLE_VERSION_POLL_MS = 10 * 60 * 1000;
 
 export type { DaemonConnectionConfig } from '../shared/types';
 
@@ -86,6 +101,29 @@ interface ManagedConnection {
   lastPong: number;
   sessions: Map<string, SessionInfo>;
   replayingSessions: Set<string>;
+  /** Sprint 28 — version reported by the daemon on auth:ok. */
+  daemonVersion?: string;
+  /** Sprint 28 — arch label reported by the daemon on auth:ok (filters release assets). */
+  arch?: string;
+  /** Sprint 28 — set when the daemon booted from a reverted install tree. */
+  rollbackVersion?: string;
+  /** Sprint 28 — the release the daemon could be updated to, resolved from GitHub Releases. */
+  availableVersion?: ReleaseInfo;
+  /** Sprint 28 — pending daemon:update, keyed by seq → settles on update-staged/rejected. */
+  pendingUpdate?: {
+    seq: number;
+    resolve: (version: string) => void;
+    reject: (reason: string, detail?: string) => void;
+  };
+}
+
+/** Sprint 28 — per-daemon update state broadcast to the renderer. */
+export interface DaemonUpdateState {
+  daemonId: string;
+  version?: string;
+  arch?: string;
+  rollbackVersion?: string;
+  availableVersion?: ReleaseInfo;
 }
 
 function broadcast(channel: string, data: unknown): void {
@@ -154,9 +192,41 @@ export class ConnectionManager {
   private connections = new Map<string, ManagedConnection>();
   private prefsStore: PreferencesStore | undefined;
   private attentionListeners = new Set<() => void>();
+  private releasesClient?: GithubReleasesClient;
+  private availablePollTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(prefsStore?: PreferencesStore) {
     this.prefsStore = prefsStore;
+  }
+
+  /**
+   * Sprint 28: inject the GitHub Releases client so availableVersion can be
+   * resolved per daemon on connect and polled periodically. Safe to call
+   * after construction (main.ts wires this up after preferences have loaded).
+   */
+  setReleasesClient(client: GithubReleasesClient | undefined): void {
+    this.releasesClient = client;
+    if (client && !this.availablePollTimer) {
+      this.availablePollTimer = setInterval(
+        () => { this.pollAvailableVersions().catch(() => { /* swallow */ }); },
+        AVAILABLE_VERSION_POLL_MS,
+      );
+    }
+  }
+
+  /** Sprint 28: visible-for-tests snapshot of all tracked update states. */
+  getUpdateStates(): DaemonUpdateState[] {
+    const out: DaemonUpdateState[] = [];
+    for (const conn of this.connections.values()) {
+      out.push({
+        daemonId: conn.config.id,
+        version: conn.daemonVersion,
+        arch: conn.arch,
+        rollbackVersion: conn.rollbackVersion,
+        availableVersion: conn.availableVersion,
+      });
+    }
+    return out;
   }
 
   /**
@@ -221,6 +291,9 @@ export class ConnectionManager {
       cert: bundle.cert,
       key: bundle.key,
       ca: bundle.ca,
+      // Sprint 28: must match the daemon's WebSocketServer maxPayload so the
+      // daemon:update message's ~47MB base64 tarball frame round-trips.
+      maxPayload: WS_MAX_PAYLOAD,
       // rejectUnauthorized defaults to true; we intentionally do NOT override.
     });
 
@@ -538,8 +611,34 @@ export class ConnectionManager {
         }
         this.setStatus(conn, 'connected');
         conn.reconnectDelay = 1000;
+        // Sprint 28: store the daemon's version + arch + rollbackVersion so
+        // the renderer can render version-state dots and the Daemon submenu.
+        conn.daemonVersion = msg.version;
+        conn.arch = msg.arch;
+        conn.rollbackVersion = msg.rollbackVersion;
+        this.emitUpdateState(conn);
+        // Kick off availableVersion resolution for this daemon.
+        this.resolveAvailableVersion(conn).catch(() => { /* swallow */ });
         broadcast('daemon:connected', { daemonId: conn.config.id, name: conn.config.name });
         this.persistConnections();
+        break;
+      }
+
+      case 'daemon:update-staged': {
+        const pending = conn.pendingUpdate;
+        if (pending) {
+          conn.pendingUpdate = undefined;
+          pending.resolve(msg.version);
+        }
+        break;
+      }
+
+      case 'daemon:update-rejected': {
+        const pending = conn.pendingUpdate;
+        if (pending) {
+          conn.pendingUpdate = undefined;
+          pending.reject(msg.reason, msg.detail);
+        }
         break;
       }
 
@@ -714,5 +813,100 @@ export class ConnectionManager {
         this.connect(conn.config.id);
       }
     }, conn.reconnectDelay);
+  }
+
+  // --- Sprint 28 — availableVersion resolution + daemon:update push ---
+
+  private emitUpdateState(conn: ManagedConnection): void {
+    broadcast('daemon:update-state', {
+      daemonId: conn.config.id,
+      version: conn.daemonVersion,
+      arch: conn.arch,
+      rollbackVersion: conn.rollbackVersion,
+      availableVersion: conn.availableVersion,
+    });
+    this.notifyAttentionListeners();
+  }
+
+  /**
+   * Resolve the latest release from GitHub and, if it is strictly newer than
+   * the daemon's running version AND includes an asset matching the daemon's
+   * arch, set it as availableVersion. Silent on rate-limit or network error
+   * — "unknown" equals "up to date" to avoid alarm-fatigue on flaky links.
+   */
+  private async resolveAvailableVersion(conn: ManagedConnection): Promise<void> {
+    if (!this.releasesClient) return;
+    if (!conn.daemonVersion || !conn.arch) return;
+    let latest: ReleaseInfo;
+    try {
+      latest = await this.releasesClient.latest();
+    } catch {
+      return;
+    }
+    if (compareSemverLike(latest.version, conn.daemonVersion) <= 0) {
+      conn.availableVersion = undefined;
+      this.emitUpdateState(conn);
+      return;
+    }
+    const asset = latest.assets.find((a) => a.arch === conn.arch);
+    if (!asset) {
+      conn.availableVersion = undefined;
+      this.emitUpdateState(conn);
+      return;
+    }
+    conn.availableVersion = latest;
+    this.emitUpdateState(conn);
+  }
+
+  /** Called on the poll timer — refresh availableVersion for every connected daemon. */
+  private async pollAvailableVersions(): Promise<void> {
+    for (const conn of this.connections.values()) {
+      if (conn.status !== 'connected') continue;
+      await this.resolveAvailableVersion(conn);
+    }
+  }
+
+  /**
+   * Push a daemon:update message carrying the asset bytes. Downloads the
+   * tarball from release.assets[matching arch].downloadUrl, computes its
+   * SHA256, serialises as base64, and sends. Resolves on daemon:update-staged;
+   * rejects with the typed reason on daemon:update-rejected.
+   */
+  async updateDaemon(daemonId: string, release: ReleaseInfo): Promise<string> {
+    const conn = this.connections.get(daemonId);
+    if (!conn) throw new Error(`Unknown daemon: ${daemonId}`);
+    if (conn.status !== 'connected' || !conn.ws) {
+      throw new Error(`Daemon not connected: ${daemonId}`);
+    }
+    if (!conn.arch) throw new Error(`Daemon arch unknown; cannot pick an asset`);
+    if (conn.pendingUpdate) throw new Error(`An update is already in flight for ${daemonId}`);
+
+    const asset = release.assets.find((a: AssetInfo) => a.arch === conn.arch);
+    if (!asset) throw new Error(`No asset matching arch ${conn.arch} in release ${release.version}`);
+
+    const res = await fetch(asset.downloadUrl);
+    if (!res.ok) throw new Error(`Asset download failed: ${res.status} ${res.statusText}`);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+
+    const seq = conn.seq.next();
+    const payload = {
+      type: 'daemon:update',
+      seq,
+      tarball: bytes.toString('base64'),
+      sha256,
+      targetVersion: release.version,
+      targetArch: conn.arch,
+    } satisfies BaseMessage & Record<string, unknown>;
+
+    const settled = new Promise<string>((resolve, reject) => {
+      conn.pendingUpdate = {
+        seq,
+        resolve,
+        reject: (reason, detail) => reject(new Error(`daemon:update-rejected: ${reason}${detail ? ` (${detail})` : ''}`)),
+      };
+    });
+    conn.ws.send(serializeMessage(payload as unknown as BaseMessage));
+    return settled;
   }
 }

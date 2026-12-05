@@ -17,6 +17,7 @@
 | Daemon Session Store | `specs/src/daemon/session-store-spec.md` | draft |
 | Daemon Transport (Lab-CA mTLS) | `specs/src/daemon/transport-mtls-spec.md` | draft |
 | Daemon Inject API | `specs/src/daemon/inject-api-spec.md` | draft |
+| Daemon Updater | `specs/src/daemon/updater-spec.md` | active |
 
 ## Implementation Specs — Shared
 
@@ -57,3 +58,9 @@
 | Keyboard Shortcuts Hook | `specs/src/renderer/hooks/useKeyboardShortcuts-spec.md` | active |
 | Preferences Modal | `specs/src/renderer/components/PreferencesModal-spec.md` | active |
 | Manage Templates Modal | `specs/src/renderer/components/ManageTemplatesModal-spec.md` | active |
+
+## Scripts
+
+| Spec | Path | Status |
+|------|------|--------|
+| Switchboard Daemon Watchdog | `specs/scripts/switchboard-daemon-watchdog-spec.md` | active |

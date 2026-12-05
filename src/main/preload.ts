@@ -139,6 +139,30 @@ const api = {
       ipcRenderer.on('daemon:error', handler);
       return () => ipcRenderer.removeListener('daemon:error', handler);
     },
+    // Sprint 28 — daemon self-update over mTLS WSS.
+    updateStates() {
+      return ipcRenderer.invoke('daemon:update-states');
+    },
+    onUpdateState(callback: (state: {
+      daemonId: string;
+      version?: string;
+      arch?: string;
+      rollbackVersion?: string;
+      availableVersion?: import('../shared/release-types').ReleaseInfo;
+    }) => void): () => void {
+      const handler = (_event: Electron.IpcRendererEvent, state: {
+        daemonId: string;
+        version?: string;
+        arch?: string;
+        rollbackVersion?: string;
+        availableVersion?: import('../shared/release-types').ReleaseInfo;
+      }) => callback(state);
+      ipcRenderer.on('daemon:update-state', handler);
+      return () => ipcRenderer.removeListener('daemon:update-state', handler);
+    },
+    triggerUpdate(daemonId: string, tag?: string) {
+      return ipcRenderer.invoke('daemon:update-trigger', { daemonId, tag });
+    },
     localService: {
       status() {
         return ipcRenderer.invoke('localService:status');

@@ -320,6 +320,22 @@ export function registerIpcHandlers(
     return getReleases().releaseByTag(tag);
   });
 
+  // --- Daemon self-update (Sprint 28) ---
+
+  ipcMain.handle('daemon:update-states', () => {
+    return connectionManager.getUpdateStates();
+  });
+
+  ipcMain.handle('daemon:update-trigger', async (_event, args: { daemonId: string; tag?: string }) => {
+    if (!args || typeof args.daemonId !== 'string' || !args.daemonId) {
+      throw new Error('daemon:update-trigger requires a daemonId');
+    }
+    // Resolve the release — prefer an explicit tag (lets the renderer pin a
+    // specific version), fall back to the newest latest.
+    const release = args.tag ? await getReleases().releaseByTag(args.tag) : await getReleases().latest();
+    return connectionManager.updateDaemon(args.daemonId, release);
+  });
+
   // --- Dialog ---
 
   ipcMain.handle('dialog:open-file', async (_event, args?: { filters?: Electron.FileFilter[] }) => {

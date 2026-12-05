@@ -105,6 +105,17 @@ interface SessionListRequestMessage extends BaseMessage {
 interface PingMessage extends BaseMessage {
   type: 'ping';
 }
+
+// Sprint 28 — daemon self-update. Client pushes a release tarball over the
+// authenticated mTLS WSS; daemon stages, swaps `current` symlink, exits for
+// systemd Restart=always to bring it back from the new install tree.
+interface DaemonUpdateMessage extends BaseMessage {
+  type: 'daemon:update';
+  tarball: string;         // base64 of the gzipped tarball bytes
+  sha256: string;          // hex SHA256 of the decoded tarball bytes
+  targetVersion: string;   // e.g. '0.5.0-rc.16'
+  targetArch: string;      // 'linux-x64' | 'linux-arm64' | 'linux-armv7l'
+}
 ```
 
 ## Daemon-to-Client Messages (8 types)
@@ -117,6 +128,31 @@ interface AuthOkMessage extends BaseMessage {
   daemonId: string;
   hostname: string;
   version: string;
+  // Sprint 28 — platform-arch label and (when the watchdog just reverted a
+  // failed update) the version that failed to boot. Optional for forward-
+  // compat with pre-Sprint-28 daemons; older clients ignore the fields.
+  arch?: string;
+  rollbackVersion?: string;
+}
+
+// Sprint 28 — daemon self-update outcome messages. Response to daemon:update.
+type DaemonUpdateRejectReason =
+  | 'checksum-mismatch'
+  | 'wrong-arch'
+  | 'malformed-tree'
+  | 'same-version'
+  | 'update-in-progress'
+  | 'io-error';
+
+interface DaemonUpdateStagedMessage extends BaseMessage {
+  type: 'daemon:update-staged';
+  version: string;
+}
+
+interface DaemonUpdateRejectedMessage extends BaseMessage {
+  type: 'daemon:update-rejected';
+  reason: DaemonUpdateRejectReason;
+  detail?: string;
 }
 
 interface AuthFailMessage extends BaseMessage {

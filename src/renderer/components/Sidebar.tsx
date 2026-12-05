@@ -14,9 +14,10 @@ import { CSS } from '@dnd-kit/utilities';
 import { useSessions } from '../state/sessions';
 import { usePreferences } from '../state/preferences';
 import { useQueuedPrompts } from '../state/queued-prompts';
+import { useDaemonUpdateStates, pickVersionBadge } from '../state/daemonUpdateStates';
 import SortableSessionTab from './SortableSessionTab';
-import ContextMenu from './ContextMenu';
-import type { SessionInfo, SessionGroup } from '../../shared/types';
+import ContextMenu, { type MenuItem } from './ContextMenu';
+import type { SessionInfo, SessionGroup, DaemonUpdateState } from '../../shared/types';
 
 // ---- Pure grouping helpers (exported for tests) ----
 
@@ -35,6 +36,38 @@ export function isHostGroup(key: string): boolean {
 
 export function isGroupKey(id: string): boolean {
   return id.startsWith('daemon-') || id.startsWith('group-');
+}
+
+/**
+ * Extract the daemon id from a group key. Returns null for custom groups
+ * (which have no associated daemon) and for malformed keys.
+ */
+export function daemonIdFromGroupKey(key: string): string | null {
+  if (!key.startsWith('daemon-')) return null;
+  const id = key.slice('daemon-'.length);
+  return id || null;
+}
+
+/**
+ * Build the "Daemon" submenu rendered on both session-tab and group-header
+ * context menus (Sprint 28). Items are:
+ *   Version: <v>
+ *   Arch: <a>              (only when known)
+ *   Rollback version: <v>  (only when the daemon booted reverted)
+ *   Update to <v>…         (only when a newer release is available)
+ */
+export function buildDaemonSubmenu(
+  state: DaemonUpdateState | undefined,
+  triggerUpdate: () => void,
+): MenuItem[] {
+  const items: MenuItem[] = [];
+  items.push({ label: `Version: ${state?.version ?? 'unknown'}` });
+  if (state?.arch) items.push({ label: `Arch: ${state.arch}` });
+  if (state?.rollbackVersion) items.push({ label: `Rollback version: ${state.rollbackVersion}` });
+  if (state?.availableVersion && state.availableVersion.version !== state.version) {
+    items.push({ label: `Update to ${state.availableVersion.version}…`, action: triggerUpdate });
+  }
+  return items;
 }
 
 /**
@@ -152,11 +185,9 @@ export function toggleCollapse(
 
 // ---- Component ----
 
-interface ContextMenuState {
-  sessionId: string;
-  x: number;
-  y: number;
-}
+type ContextMenuState =
+  | { kind: 'session'; sessionId: string; x: number; y: number }
+  | { kind: 'group'; groupKey: string; x: number; y: number };
 
 function GroupSection({
   group,
@@ -164,8 +195,10 @@ function GroupSection({
   activeSessionId,
   unread,
   queued,
+  updateBadge,
   onSelect,
   onContextMenu,
+  onGroupContextMenu,
   onToggle,
   uiColors,
 }: {
@@ -174,8 +207,12 @@ function GroupSection({
   activeSessionId: string | null;
   unread: Set<string>;
   queued: Record<string, unknown>;
+  /** Sprint 28 — version-state badge to render on the group header. */
+  updateBadge: 'current' | 'update' | 'rollback' | 'unknown';
   onSelect: (id: string) => void;
   onContextMenu: (id: string, e: React.MouseEvent) => void;
+  /** Sprint 28 — right-click on the group header surfaces the Daemon submenu. */
+  onGroupContextMenu: (groupKey: string, e: React.MouseEvent) => void;
   onToggle: (group: ComputedGroup) => void;
   uiColors: Record<string, string>;
 }): React.ReactElement {
@@ -196,6 +233,7 @@ function GroupSection({
       <button
         data-testid={`group-header-${group.key}`}
         onClick={() => onToggle(group)}
+        onContextMenu={(e) => onGroupContextMenu(group.key, e)}
         {...attributes}
         {...listeners}
         style={{
@@ -219,6 +257,35 @@ function GroupSection({
         <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {group.name}
         </span>
+        {/* Sprint 28 — version-state dot. 6px, right-aligned next to the session count. */}
+        {updateBadge === 'update' && (
+          <span
+            data-testid={`group-version-dot-${group.key}`}
+            data-badge="update"
+            title="Update available"
+            style={{
+              display: 'inline-block',
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              backgroundColor: '#3b82f6',
+            }}
+          />
+        )}
+        {updateBadge === 'rollback' && (
+          <span
+            data-testid={`group-version-dot-${group.key}`}
+            data-badge="rollback"
+            title="Daemon reverted from a failed update"
+            style={{
+              display: 'inline-block',
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              backgroundColor: '#f59e0b',
+            }}
+          />
+        )}
         <span style={{ color: uiColors.appTextFaint, fontWeight: 500 }}>
           {attentionCount > 0 ? `${attentionCount}!` : group.sessions.length}
         </span>
@@ -372,11 +439,17 @@ export default function Sidebar(): React.ReactElement {
   const handleContextMenu = useCallback((sessionId: string, e: React.MouseEvent) => {
     if (activeId) return;
     e.preventDefault();
-    setContextMenu({ sessionId, x: e.clientX, y: e.clientY });
+    setContextMenu({ kind: 'session', sessionId, x: e.clientX, y: e.clientY });
+  }, [activeId]);
+
+  const handleGroupContextMenu = useCallback((groupKey: string, e: React.MouseEvent) => {
+    if (activeId) return;
+    e.preventDefault();
+    setContextMenu({ kind: 'group', groupKey, x: e.clientX, y: e.clientY });
   }, [activeId]);
 
   const handleRename = useCallback(() => {
-    if (!contextMenu) return;
+    if (!contextMenu || contextMenu.kind !== 'session') return;
     const session = state.sessions.find((s) => s.id === contextMenu.sessionId);
     if (!session) return;
     const newName = prompt('Rename session:', session.name);
@@ -386,7 +459,7 @@ export default function Sidebar(): React.ReactElement {
   }, [contextMenu, state.sessions, updateSessionName]);
 
   const handleClose = useCallback(() => {
-    if (!contextMenu) return;
+    if (!contextMenu || contextMenu.kind !== 'session') return;
     try {
       window.switchboard.pty.close(contextMenu.sessionId);
     } catch {
@@ -394,6 +467,35 @@ export default function Sidebar(): React.ReactElement {
     }
     removeSession(contextMenu.sessionId);
   }, [contextMenu, removeSession]);
+
+  // Sprint 28 — subscribe to per-daemon update state and build the trigger.
+  const updateStates = useDaemonUpdateStates();
+
+  const triggerDaemonUpdate = useCallback((daemonId: string): void => {
+    const u = updateStates[daemonId];
+    if (!u?.availableVersion) return;
+    const sessionCount = state.sessions.filter(
+      (s) => daemonIdOf(s.id) === daemonId,
+    ).length;
+    const sessionsClause = sessionCount === 0
+      ? ''
+      : ` and close ${sessionCount} running session${sessionCount === 1 ? '' : 's'}`;
+    const asset = u.availableVersion.assets.find((a) => a.arch === u.arch);
+    const sizeMb = asset ? (asset.size / (1024 * 1024)).toFixed(1) : '?';
+    const ok = window.confirm(
+      `Update daemon on ${friendlyDaemonName(daemonId)} from ${u.version ?? '?'} to ${u.availableVersion.version}?\n\n` +
+      `Arch: ${u.arch ?? 'unknown'}\n` +
+      `Download: ${sizeMb} MB\n\n` +
+      `Updating will restart switchboard-daemon${sessionsClause}.`,
+    );
+    if (!ok) return;
+    void window.switchboard.daemon.triggerUpdate(daemonId, u.availableVersion.tag)
+      .catch((err: unknown) => {
+        window.alert(
+          `Update failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+  }, [updateStates, state.sessions]);
 
   const handleToggleGroup = useCallback((group: ComputedGroup) => {
     updatePrefs({ sessionGroups: toggleCollapse(prefs.sessionGroups ?? {}, group.key, group.name) });
@@ -463,26 +565,35 @@ export default function Sidebar(): React.ReactElement {
             onDragCancel={() => setActiveId(null)}
           >
             <SortableContext items={groupOrder} strategy={verticalListSortingStrategy}>
-              {computed.map((group) => (
-                <GroupSection
-                  key={group.key}
-                  group={group}
-                  sessionMap={sessionMap}
-                  activeSessionId={state.activeSessionId}
-                  unread={state.unreadSessions}
-                  queued={queuedState.queued}
-                  onSelect={setActiveSession}
-                  onContextMenu={handleContextMenu}
-                  onToggle={handleToggleGroup}
-                  uiColors={uiColors as unknown as Record<string, string>}
-                />
-              ))}
+              {computed.map((group) => {
+                const groupDaemonId = daemonIdFromGroupKey(group.key);
+                const badge = groupDaemonId
+                  ? pickVersionBadge(updateStates[groupDaemonId])
+                  : 'unknown';
+                return (
+                  <GroupSection
+                    key={group.key}
+                    group={group}
+                    sessionMap={sessionMap}
+                    activeSessionId={state.activeSessionId}
+                    unread={state.unreadSessions}
+                    queued={queuedState.queued}
+                    updateBadge={badge}
+                    onSelect={setActiveSession}
+                    onContextMenu={handleContextMenu}
+                    onGroupContextMenu={handleGroupContextMenu}
+                    onToggle={handleToggleGroup}
+                    uiColors={uiColors as unknown as Record<string, string>}
+                  />
+                );
+              })}
             </SortableContext>
           </DndContext>
         )}
       </div>
-      {contextMenu && (() => {
+      {contextMenu && contextMenu.kind === 'session' && (() => {
         const sid = contextMenu.sessionId;
+        const sessionDaemonId = daemonIdOf(sid);
         const current = prefs.notificationPriorities?.[sid] ?? 'normal';
         const priorities: Array<{ value: 'high' | 'normal' | 'silent'; label: string }> = [
           { value: 'high', label: 'High (always notify)' },
@@ -509,12 +620,17 @@ export default function Sidebar(): React.ReactElement {
             action: () => moveSessionToGroup(sid, hostGroupKey(daemonIdOf(sid)), friendlyDaemonName(daemonIdOf(sid))),
           },
         ];
+        const daemonItems = buildDaemonSubmenu(
+          updateStates[sessionDaemonId],
+          () => triggerDaemonUpdate(sessionDaemonId),
+        );
         return (
           <ContextMenu
             x={contextMenu.x}
             y={contextMenu.y}
             onClose={() => setContextMenu(null)}
             items={[
+              { label: 'Daemon', submenu: daemonItems },
               { label: 'Rename', action: handleRename },
               {
                 label: 'Notifications',
@@ -532,6 +648,28 @@ export default function Sidebar(): React.ReactElement {
               },
               { label: 'Move to group', submenu: moveItems },
               { label: 'Close Session', action: handleClose, shortcut: 'Ctrl+W' },
+            ]}
+          />
+        );
+      })()}
+
+      {contextMenu && contextMenu.kind === 'group' && (() => {
+        const groupDaemonId = daemonIdFromGroupKey(contextMenu.groupKey);
+        if (!groupDaemonId) {
+          // Custom groups don't carry daemon metadata; close silently.
+          return null;
+        }
+        const daemonItems = buildDaemonSubmenu(
+          updateStates[groupDaemonId],
+          () => triggerDaemonUpdate(groupDaemonId),
+        );
+        return (
+          <ContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            onClose={() => setContextMenu(null)}
+            items={[
+              { label: 'Daemon', submenu: daemonItems },
             ]}
           />
         );

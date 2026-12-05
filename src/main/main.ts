@@ -18,6 +18,8 @@ import { LocalDaemon } from './local-daemon';
 import { createTray, type TrayHandle } from './tray';
 import { APP_ICON } from './app-icon';
 import * as desktopInstall from './desktop-install';
+import { createGithubReleasesClient, type GithubReleasesClient } from './github-releases-client';
+import * as fs from 'fs';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: TrayHandle | null = null;
@@ -107,7 +109,20 @@ app.whenReady().then(async () => {
     console.error('Failed to auto-start localhost daemon:', err);
   }
 
-  registerIpcHandlers(connectionManager, localDaemon);
+  // Sprint 28: wire a single Releases client to the ConnectionManager so it
+  // can resolve availableVersion per daemon. Failures (unresolvable repo coords
+  // in dev) do not block app startup — the client just won't surface updates.
+  let releasesClient: GithubReleasesClient | undefined;
+  try {
+    const raw = fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf-8');
+    const pkg = JSON.parse(raw) as { homepage?: string; version?: string };
+    releasesClient = createGithubReleasesClient({ packageJson: pkg });
+    connectionManager.setReleasesClient(releasesClient);
+  } catch (err) {
+    console.warn(`[releases] not wired (${err instanceof Error ? err.message : err}); daemon update indicators disabled`);
+  }
+
+  registerIpcHandlers(connectionManager, localDaemon, releasesClient);
 
   // Self-install .desktop entry + hicolor icons when running as an AppImage,
   // so GNOME's dock/app-grid can resolve our window's app_id (Wayland has no

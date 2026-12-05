@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
-import type { SessionInfo, SessionGroup } from '../../../src/shared/types';
+import type { SessionInfo, SessionGroup, DaemonUpdateState } from '../../../src/shared/types';
 import {
   daemonIdOf,
   hostGroupKey,
@@ -9,8 +9,11 @@ import {
   toggleCollapse,
   isGroupKey,
   applyGroupOrder,
+  daemonIdFromGroupKey,
+  buildDaemonSubmenu,
   type ComputedGroup,
 } from '../../../src/renderer/components/Sidebar';
+import { pickVersionBadge } from '../../../src/renderer/state/daemonUpdateStates';
 
 function s(id: string, status: SessionInfo['status'] = 'idle'): SessionInfo {
   return { id, name: id, cwd: '/', command: '', pid: 1, status };
@@ -138,5 +141,100 @@ describe('applyGroupOrder', () => {
     const input = [g('daemon-a'), g('daemon-b')];
     const out = applyGroupOrder(input, ['daemon-a', 'daemon-a', 'daemon-b']);
     expect(out.map((x) => x.key)).toEqual(['daemon-a', 'daemon-b']);
+  });
+});
+
+// ---- Sprint 28 — Daemon submenu + version badge helpers ----
+
+describe('daemonIdFromGroupKey', () => {
+  it('returns the daemon id for a daemon-* key', () => {
+    expect(daemonIdFromGroupKey('daemon-pi4')).toBe('pi4');
+    expect(daemonIdFromGroupKey('daemon-localhost')).toBe('localhost');
+  });
+
+  it('returns null for custom group keys', () => {
+    expect(daemonIdFromGroupKey('group-abc')).toBeNull();
+  });
+
+  it('returns null for malformed keys', () => {
+    expect(daemonIdFromGroupKey('daemon-')).toBeNull();
+    expect(daemonIdFromGroupKey('')).toBeNull();
+  });
+});
+
+describe('pickVersionBadge', () => {
+  it('returns unknown with no state or no version', () => {
+    expect(pickVersionBadge(undefined)).toBe('unknown');
+    expect(pickVersionBadge({ daemonId: 'x' })).toBe('unknown');
+  });
+
+  it('returns rollback when rollbackVersion is set', () => {
+    expect(pickVersionBadge({ daemonId: 'x', version: '0.5.0-rc.15', rollbackVersion: '0.5.0-rc.16' })).toBe('rollback');
+  });
+
+  it('returns update when an availableVersion is present', () => {
+    expect(pickVersionBadge({
+      daemonId: 'x', version: '0.5.0-rc.15',
+      availableVersion: { tag: 'v0.5.0-rc.16', version: '0.5.0-rc.16', publishedAt: '', assets: [] },
+    })).toBe('update');
+  });
+
+  it('returns current when the daemon has a version and no update/rollback', () => {
+    expect(pickVersionBadge({ daemonId: 'x', version: '0.5.0-rc.15' })).toBe('current');
+  });
+
+  it('rollback wins over an incidental availableVersion', () => {
+    expect(pickVersionBadge({
+      daemonId: 'x', version: '0.5.0-rc.15', rollbackVersion: '0.5.0-rc.16',
+      availableVersion: { tag: 'v0.5.0-rc.17', version: '0.5.0-rc.17', publishedAt: '', assets: [] },
+    })).toBe('rollback');
+  });
+});
+
+describe('buildDaemonSubmenu', () => {
+  const availableRelease = {
+    tag: 'v0.5.0-rc.16',
+    version: '0.5.0-rc.16',
+    publishedAt: '',
+    assets: [],
+  };
+
+  it('always surfaces Version — even when unknown', () => {
+    const items = buildDaemonSubmenu(undefined, () => {});
+    expect(items[0].label).toBe('Version: unknown');
+    expect(items).toHaveLength(1);
+  });
+
+  it('includes Arch when known', () => {
+    const state: DaemonUpdateState = { daemonId: 'x', version: '0.5.0-rc.15', arch: 'linux-arm64' };
+    const items = buildDaemonSubmenu(state, () => {});
+    expect(items.map((i) => i.label)).toEqual(['Version: 0.5.0-rc.15', 'Arch: linux-arm64']);
+  });
+
+  it('includes Rollback version when set', () => {
+    const state: DaemonUpdateState = { daemonId: 'x', version: '0.5.0-rc.15', rollbackVersion: '0.5.0-rc.16' };
+    const items = buildDaemonSubmenu(state, () => {});
+    const labels = items.map((i) => i.label);
+    expect(labels).toContain('Rollback version: 0.5.0-rc.16');
+  });
+
+  it('includes Update to <v>… with an action when availableVersion is set', () => {
+    const state: DaemonUpdateState = {
+      daemonId: 'x', version: '0.5.0-rc.15', arch: 'linux-x64', availableVersion: availableRelease,
+    };
+    let fired = 0;
+    const items = buildDaemonSubmenu(state, () => { fired++; });
+    const update = items.find((i) => i.label.startsWith('Update to'));
+    expect(update?.label).toBe('Update to 0.5.0-rc.16…');
+    update?.action?.();
+    expect(fired).toBe(1);
+  });
+
+  it('omits Update when availableVersion equals current version', () => {
+    const state: DaemonUpdateState = {
+      daemonId: 'x', version: '0.5.0-rc.16', availableVersion: availableRelease,
+    };
+    const items = buildDaemonSubmenu(state, () => {});
+    expect(items.some((i) => i.label.startsWith('Update to'))).toBe(false);
   });
 });

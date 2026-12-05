@@ -8,12 +8,17 @@
 #   linux-armv7l   (armv7l: Pi 2/3, 32-bit Pi installs)
 #
 # Contents (identical layout across arches; only the binaries differ):
-#   switchboard-daemon/
-#     bin/node                (bundled Node.js runtime for the target ARCH)
-#     dist/daemon/            (compiled TS output — arch-agnostic)
-#     node_modules/ws/        (pure JS)
-#     node_modules/node-pty/  (including build/Release/pty.node — matches ARCH)
+#   switchboard-daemon-<VERSION>-<ARCH>/
+#     bin/node                              (bundled Node.js runtime for the target ARCH)
+#     bin/switchboard-daemon-watchdog.sh    (pre-start / post-stop hook; Sprint 28)
+#     dist/daemon/                          (compiled TS output — arch-agnostic)
+#     node_modules/ws/                      (pure JS)
+#     node_modules/node-pty/                (including build/Release/pty.node — matches ARCH)
+#     package.json                          (version only; daemon reads at runtime)
 #     README-daemon.txt
+#
+# The top-level dir is version-and-arch-scoped (Sprint 28) so the install root
+# can hold multiple versions side-by-side under a `current` symlink.
 #
 # Requires: `npm run build:daemon` has run (arch-agnostic) and
 # `node_modules/node-pty/build/Release/pty.node` was compiled for the target ARCH
@@ -107,12 +112,23 @@ fi
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 
-ROOT="$STAGE/switchboard-daemon"
+# Sprint 28: top-level dir is version-and-arch-scoped so the install root can
+# hold multiple versions under a `current` symlink.
+TOPDIR="switchboard-daemon-${VERSION}-${ARCH}"
+ROOT="$STAGE/$TOPDIR"
 mkdir -p "$ROOT/bin"
 
 # Bundled Node
 cp "$CACHED_NODE" "$ROOT/bin/node"
 chmod 755 "$ROOT/bin/node"
+
+# Watchdog (Sprint 28)
+cp scripts/switchboard-daemon-watchdog.sh "$ROOT/bin/switchboard-daemon-watchdog.sh"
+chmod 755 "$ROOT/bin/switchboard-daemon-watchdog.sh"
+
+# package.json so the daemon can read its version at runtime (Sprint 28).
+# Minimal copy — only the version field is actually used.
+node -e "const p=require('./package.json'); require('fs').writeFileSync('$ROOT/package.json', JSON.stringify({name:p.name, version:p.version}, null, 2));"
 
 # Compiled daemon (only dist/daemon — main + renderer are not needed on the server)
 mkdir -p "$ROOT/dist"
@@ -152,25 +168,30 @@ Requirements on the target host:
 Node.js does NOT need to be installed on the target — this bundle
 includes its own Node runtime under bin/node.
 
-Manual install:
+Manual install (Sprint 28 layout — versioned dir + current symlink):
   1. Extract this tarball to ~/.local/share/switchboard/
-     (produces ~/.local/share/switchboard/switchboard-daemon/)
-  2. Place your lab-CA cert bundle at ~/.switchboard/tls/ with the
+     (produces ~/.local/share/switchboard/switchboard-daemon-${VERSION}-${ARCH}/)
+  2. Create the current symlink:
+       ln -sfn switchboard-daemon-${VERSION}-${ARCH} ~/.local/share/switchboard/current
+  3. Place your lab-CA cert bundle at ~/.switchboard/tls/ with the
      perms above.
-  3. Copy or generate a systemd user unit at
+  4. Copy or generate a systemd user unit at
      ~/.config/systemd/user/switchboard-daemon.service with:
        Environment=SWITCHBOARD_HOST=::
        Environment=SWITCHBOARD_TLS_DIR=\$HOME/.switchboard/tls
-       ExecStart=~/.local/share/switchboard/switchboard-daemon/bin/node \\
-                 ~/.local/share/switchboard/switchboard-daemon/dist/daemon/daemon/daemon.js
-       Restart=on-failure
-  4. systemctl --user daemon-reload && systemctl --user enable --now switchboard-daemon
-  5. From the Switchboard client: Preferences > Add daemon (host + port);
+       ExecStart=%h/.local/share/switchboard/current/bin/node \\
+                 %h/.local/share/switchboard/current/dist/daemon/daemon/daemon.js
+       ExecStartPre=-%h/.local/share/switchboard/current/bin/switchboard-daemon-watchdog.sh pre-start
+       ExecStopPost=-%h/.local/share/switchboard/current/bin/switchboard-daemon-watchdog.sh post-stop
+       Restart=always
+       RestartSec=2
+  5. systemctl --user daemon-reload && systemctl --user enable --now switchboard-daemon
+  6. From the Switchboard client: Preferences > Add daemon (host + port);
      the client's own cert authenticates it to the daemon.
 README_END
 
 mkdir -p "$OUT_DIR"
-tar -czf "$OUT_DIR/$OUT_FILE" -C "$STAGE" switchboard-daemon
+tar -czf "$OUT_DIR/$OUT_FILE" -C "$STAGE" "$TOPDIR"
 
 # Stable-name mirror for electron-builder's extraResources glob (one per arch).
 cp "$OUT_DIR/$OUT_FILE" "$OUT_DIR/$STABLE_NAME"

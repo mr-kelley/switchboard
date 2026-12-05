@@ -90,6 +90,20 @@ export interface SessionReplayRequestMessage extends BaseMessage {
   sessionId: string;
 }
 
+/**
+ * Sprint 28 — daemon self-update. Client pushes a tarball of the next
+ * daemon release and the daemon stages it, swaps install-tree symlinks,
+ * and systemd-restarts into the new version. See
+ * sprints/fleet/28-daemon-self-update.md for the full flow.
+ */
+export interface DaemonUpdateMessage extends BaseMessage {
+  type: 'daemon:update';
+  tarball: string;         // base64 of the tarball bytes
+  sha256: string;          // hex SHA256 of the *decoded* bytes
+  targetVersion: string;   // '0.5.0-rc.16'
+  targetArch: string;      // 'linux-x64' | 'linux-arm64' | 'linux-armv7l'
+}
+
 export type ClientMessage =
   | SessionSpawnMessage
   | SessionInputMessage
@@ -100,7 +114,8 @@ export type ClientMessage =
   | PingMessage
   | SessionQueuePromptMessage
   | SessionClearQueueMessage
-  | SessionReplayRequestMessage;
+  | SessionReplayRequestMessage
+  | DaemonUpdateMessage;
 
 // --- Daemon → Client ---
 
@@ -115,6 +130,19 @@ export interface AuthOkMessage extends BaseMessage {
   daemonId: string;
   hostname: string;
   version: string;
+  /**
+   * Sprint 28 — platform-arch label the daemon reports to the client so the
+   * client can filter release assets by matching arch. Optional for forward
+   * compatibility with older daemons; older clients ignore the field.
+   */
+  arch?: string;
+  /**
+   * Sprint 28 — set only when the daemon booted from a reverted install
+   * tree after a failed self-update. Value is the version that failed to
+   * boot. Clients surface this with an amber indicator. Cleared by the
+   * next successful update.
+   */
+  rollbackVersion?: string;
 }
 
 export interface SessionCreatedMessage extends BaseMessage {
@@ -192,6 +220,25 @@ export interface ErrorMessage extends BaseMessage {
   context?: Record<string, unknown>;
 }
 
+export type DaemonUpdateRejectReason =
+  | 'checksum-mismatch'
+  | 'wrong-arch'
+  | 'malformed-tree'
+  | 'same-version'
+  | 'update-in-progress'
+  | 'io-error';
+
+export interface DaemonUpdateStagedMessage extends BaseMessage {
+  type: 'daemon:update-staged';
+  version: string;
+}
+
+export interface DaemonUpdateRejectedMessage extends BaseMessage {
+  type: 'daemon:update-rejected';
+  reason: DaemonUpdateRejectReason;
+  detail?: string;
+}
+
 export type DaemonMessage =
   | AuthOkMessage
   | SessionCreatedMessage
@@ -206,7 +253,9 @@ export type DaemonMessage =
   | ReplayDataMessage
   | ReplayEndMessage
   | PongMessage
-  | ErrorMessage;
+  | ErrorMessage
+  | DaemonUpdateStagedMessage
+  | DaemonUpdateRejectedMessage;
 
 // --- Serialization ---
 
